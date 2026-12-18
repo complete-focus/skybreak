@@ -14,6 +14,7 @@ const engine = new GameEngine(
 let selectedAircraftId = AIRCRAFT[1].id;
 let selectedLivery = 'steel';
 let callsign = localStorage.getItem('skybreak_callsign') || 'Pilot';
+let showTouch = 'ontouchstart' in window;
 
 const $ = (id) => document.getElementById(id);
 const panels = ['sp-panel', 'mp-panel', 'hangar-panel', 'settings-panel', 'results-panel'];
@@ -23,11 +24,13 @@ const showPanel = (id) => {
 };
 
 const showMenu = () => {
+  network.disconnect();
+  engine.stopGame();
   showPanel(null);
   $('hud').classList.add('hidden');
+  $('mobile-controls').classList.add('hidden');
   $('game-canvas').classList.add('hidden');
   $('main-menu').classList.remove('hidden');
-  engine.mode = 'menu';
   updateBanner();
 };
 
@@ -37,11 +40,23 @@ const updateBanner = () => {
 };
 updateBanner();
 
+// Mobile touch controls binding
+$('set-touch').checked = showTouch;
+$('set-touch').onchange = (e) => { showTouch = e.target.checked; };
+document.querySelectorAll('.mbtn').forEach(btn => {
+  const code = btn.dataset.key;
+  const down = (e) => { e.preventDefault(); engine.keys[code] = true; if (code === 'KeyX') engine.deployFlares(); };
+  const up = (e) => { e.preventDefault(); engine.keys[code] = false; };
+  btn.addEventListener('touchstart', down, { passive: false });
+  btn.addEventListener('touchend', up, { passive: false });
+  btn.addEventListener('mousedown', down);
+  btn.addEventListener('mouseup', up);
+});
+
 // Navigation
-$('btn-play-sp').onclick = () => { audio.init(); showPanel('sp-panel'); };
-$('btn-play-mp').onclick = () => { audio.init(); $('mp-name').value = callsign; showPanel('mp-panel'); };
+$('btn-play-sp').onclick = () => showPanel('sp-panel');
+$('btn-play-mp').onclick = () => { $('mp-name').value = callsign; showPanel('mp-panel'); };
 $('btn-hangar').onclick = () => {
-  audio.init();
   $('main-menu').classList.add('hidden');
   $('game-canvas').classList.remove('hidden');
   const ac = AIRCRAFT.find(a => a.id === selectedAircraftId) || AIRCRAFT[0];
@@ -57,7 +72,6 @@ $('set-graphics').onchange = (e) => engine.setQuality(e.target.value);
 $('set-arcade').onchange = (e) => { engine.arcade = e.target.checked; };
 $('set-vol').oninput = (e) => audio.setVolume(parseFloat(e.target.value));
 
-// Hangar (all 10 unlocked)
 function renderHangar() {
   const list = $('aircraft-list');
   list.innerHTML = '';
@@ -75,8 +89,7 @@ function renderHangar() {
 
   const ac = AIRCRAFT.find(a => a.id === selectedAircraftId) || AIRCRAFT[0];
   $('aircraft-stats').innerHTML = `
-    <b>${ac.name}</b> — ${ac.role}<br/>
-    <i>${ac.desc}</i><br/>
+    <b>${ac.name}</b> — ${ac.role}<br/><i>${ac.desc}</i><br/>
     Speed: ${ac.maxSpeed} · Turn: ${ac.turn} · HP: ${ac.hp}<br/>
     Cannon: ${ac.ammo} · Missiles: ${ac.missiles}
   `;
@@ -91,10 +104,19 @@ function renderHangar() {
     engine.showShowcaseJet(ac, selectedLivery);
   };
 }
-
 $('btn-select-aircraft').onclick = () => showMenu();
 
-// HUD Updates + Leaderboard
+// Lock-On UI Marker
+engine.onLockUpdate = (t) => {
+  const box = $('target-box');
+  if (!t) { box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  box.style.left = `${t.sx}px`;
+  box.style.top = `${t.sy}px`;
+  box.classList.toggle('out-of-range', !t.locked);
+  $('target-label').textContent = t.locked ? `LOCKED ${t.dist}m` : `OUT OF RANGE ${t.dist}m`;
+};
+
 engine.onHudUpdate = (s) => {
   $('hud-speed').textContent = s.speed;
   $('hud-alt').textContent = s.alt;
@@ -103,9 +125,12 @@ engine.onHudUpdate = (s) => {
   $('hud-hp').textContent = s.hp;
   $('hud-ammo').textContent = s.ammo;
   $('hud-missiles').textContent = s.missiles;
+  $('hud-flares').textContent = s.flares;
   $('hud-blue').textContent = s.scores.blue;
   $('hud-red').textContent = s.scores.red;
   $('hud-wave').textContent = s.wave;
+  const st = $('hud-status-banner');
+  if (s.status) { st.classList.remove('hidden'); st.textContent = s.status; } else st.classList.add('hidden');
   const m = Math.floor(s.time / 60), sec = Math.floor(s.time % 60);
   $('hud-timer').textContent = `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
 
@@ -120,38 +145,36 @@ engine.onMatchEnd = () => finishMatch();
 
 function finishMatch() {
   network.disconnect();
+  engine.stopGame();
   $('hud').classList.add('hidden');
+  $('mobile-controls').classList.add('hidden');
   const won = engine.scores.blue >= engine.scores.red;
   $('res-title').textContent = won ? 'Victory!' : 'Match Complete';
   $('res-details').innerHTML = `Kills: ${engine.kills}<br/>Deaths: ${engine.deaths}<br/>Blue ${engine.scores.blue} — Red ${engine.scores.red}`;
   showPanel('results-panel');
 }
-
-$('btn-pause').onclick = () => finishMatch();
+$('btn-pause').onclick = () => showMenu();
 $('btn-res-menu').onclick = () => showMenu();
 
-// Singleplayer Launch
-$('btn-sp-launch').onclick = () => {
-  const ac = AIRCRAFT.find(a => a.id === selectedAircraftId) || AIRCRAFT[0];
+const enterMatchUI = () => {
   showPanel(null);
   $('main-menu').classList.add('hidden');
   $('game-canvas').classList.remove('hidden');
   $('hud').classList.remove('hidden');
-  $('hud-objective').textContent = `${$('sp-mode').value.replace('_', ' ').toUpperCase()} — Fly through GREEN RINGS to resupply!`;
+  if (showTouch) $('mobile-controls').classList.remove('hidden');
+};
+
+$('btn-sp-launch').onclick = () => {
+  const ac = AIRCRAFT.find(a => a.id === selectedAircraftId) || AIRCRAFT[0];
+  enterMatchUI();
+  $('hud-objective').textContent = `${$('sp-mode').value.replace('_', ' ').toUpperCase()} — Green Rings Resupply`;
   engine.startMatch({
-    aircraftSpec: ac,
-    livery: selectedLivery,
-    mapKey: $('sp-map').value,
-    spMode: $('sp-mode').value,
-    difficulty: $('sp-diff').value,
-    isMultiplayer: false,
-    network: null,
-    team: 'blue',
-    callsign
+    aircraftSpec: ac, livery: selectedLivery, mapKey: $('sp-map').value,
+    spMode: $('sp-mode').value, difficulty: $('sp-diff').value,
+    isMultiplayer: false, network: null, team: 'blue', callsign
   });
 };
 
-// Auto-generate room code
 const randomRoomCode = () => `SKY-${Math.floor(100 + Math.random() * 899)}`;
 
 const network = new NetworkClient({
@@ -159,20 +182,11 @@ const network = new NetworkClient({
   onWelcome: (msg) => {
     msg.players.forEach(p => { if (p.id !== msg.id) engine.syncRemotePlayer(p); });
     const ac = AIRCRAFT.find(a => a.id === selectedAircraftId) || AIRCRAFT[0];
-    showPanel(null);
-    $('main-menu').classList.add('hidden');
-    $('game-canvas').classList.remove('hidden');
-    $('hud').classList.remove('hidden');
+    enterMatchUI();
     engine.startMatch({
-      aircraftSpec: ac,
-      livery: selectedLivery,
-      mapKey: 'mountain',
-      spMode: 'dogfight',
-      difficulty: 'medium',
-      isMultiplayer: true,
-      network,
-      team: $('mp-team').value,
-      callsign
+      aircraftSpec: ac, livery: selectedLivery, mapKey: 'mountain',
+      spMode: 'dogfight', difficulty: 'medium', isMultiplayer: true,
+      network, team: $('mp-team').value, callsign, queueIndex: msg.queueIndex || 0
     });
   },
   onMessage: (msg) => {
@@ -181,41 +195,26 @@ const network = new NetworkClient({
     else if (msg.type === 'leave') engine.removeRemotePlayer(msg.id);
     else if (msg.type === 'kill') {
       engine.scores = msg.scores;
+      if (msg.players) msg.players.forEach(p => { if (p.id !== network.playerId) engine.syncRemotePlayer(p); });
       $('hud-killfeed').textContent = `${msg.killer} downed ${msg.victim}`;
+    } else if (msg.type === 'round_reset') {
+      engine.scores = msg.scores;
+      engine.matchTime = 300;
+      engine.respawnOnRunway(engine.player, 0);
+      $('hud-killfeed').textContent = 'NEW 5-MIN ROUND! Leaderboard reset — lining up on runway!';
     }
   },
-  onDisconnect: () => {
-    $('mp-status').textContent = 'Disconnected (or server full: 12/12 max)';
-  }
+  onDisconnect: () => { $('mp-status').textContent = 'Disconnected (or room full: 12/12 max)'; }
 });
 
 $('btn-mp-join').onclick = () => {
   callsign = $('mp-name').value.trim() || 'Pilot';
   localStorage.setItem('skybreak_callsign', callsign);
+  const region = $('mp-region').value;
   const room = ($('mp-room').value.trim() || randomRoomCode()).toUpperCase();
   $('mp-room').value = room;
-  $('hud-objective').textContent = `ONLINE ROOM: ${room} (Share with friends!)`;
+  $('hud-objective').textContent = `[${region}] ROOM: ${room} (Share with friends!)`;
 
-  if (!MULTIPLAYER_SERVER_URL) {
-    // Seamless AI-filled online room fallback until server URL is configured
-    const ac = AIRCRAFT.find(a => a.id === selectedAircraftId) || AIRCRAFT[0];
-    showPanel(null);
-    $('main-menu').classList.add('hidden');
-    $('game-canvas').classList.remove('hidden');
-    $('hud').classList.remove('hidden');
-    engine.startMatch({
-      aircraftSpec: ac,
-      livery: selectedLivery,
-      mapKey: 'mountain',
-      spMode: 'air_superiority',
-      difficulty: 'medium',
-      isMultiplayer: false,
-      network: null,
-      team: $('mp-team').value,
-      callsign
-    });
-    return;
-  }
-
-  network.connect(MULTIPLAYER_SERVER_URL, room, callsign, $('mp-team').value, selectedAircraftId);
+  const url = `${MULTIPLAYER_SERVER_URL}`;
+  network.connect(url, `${region}-${room}`, callsign, $('mp-team').value, selectedAircraftId);
 };
