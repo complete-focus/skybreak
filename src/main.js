@@ -149,6 +149,9 @@ $('btn-sp-launch').onclick = () => {
   });
 };
 
+// Auto-generate a short room code like SKY-482
+const randomRoomCode = () => `SKY-${Math.floor(100 + Math.random() * 899)}`;
+
 // Online Multiplayer
 const network = new NetworkClient({
   onStatus: (s) => { $('mp-status').textContent = s; },
@@ -188,9 +191,12 @@ const network = new NetworkClient({
 
 $('btn-mp-join').onclick = () => {
   const url = $('mp-server').value.trim();
-  if (!url) { $('mp-status').textContent = 'Enter your Cloudflare Worker WebSocket URL (wss://...)'; return; }
+  if (!url) { $('mp-status').textContent = 'Paste your wss:// Worker URL once above.'; return; }
+  const room = ($('mp-room').value.trim() || randomRoomCode()).toUpperCase();
+  $('mp-room').value = room;
   progression.data.callsign = $('mp-name').value.trim() || 'Pilot';
   progression.save();
-  network.connect(url, $('mp-room').value, progression.data.callsign, $('mp-team').value, progression.data.selectedAircraft);
+  $('hud-objective').textContent = `ONLINE ROOM CODE: ${room} (share with friends!)`;
+  network.connect(url, room, progression.data.callsign, $('mp-team').value, progression.data.selectedAircraft);
 };
 $('btn-mp-leave').onclick = () => network.disconnect();
