@@ -36,6 +36,7 @@ export class GameEngine {
     this.fireCooldown = 0;
     this.missileCooldown = 0;
     this.netSendTimer = 0;
+    this.smokeTimer = 0;
     this.lastTime = performance.now();
 
     window.addEventListener('resize', () => this.onResize());
@@ -51,6 +52,38 @@ export class GameEngine {
     window.addEventListener('keyup', (e) => { this.keys[e.code] = false; });
 
     requestAnimationFrame((t) => this.loop(t));
+  }
+
+  // Create a floating 3D health bar attached above a jet
+  attachHealthBar(mesh) {
+    const group = new THREE.Group();
+    const bg = new THREE.Mesh(
+      new THREE.PlaneGeometry(10, 1.3),
+      new THREE.MeshBasicMaterial({ color: 0x0f172a, side: THREE.DoubleSide })
+    );
+    const fill = new THREE.Mesh(
+      new THREE.PlaneGeometry(9.4, 0.85),
+      new THREE.MeshBasicMaterial({ color: 0x22c55e, side: THREE.DoubleSide })
+    );
+    fill.position.z = 0.05;
+    fill.name = 'hpFill';
+    group.add(bg, fill);
+    group.position.set(0, 6.2, 0);
+    group.name = 'hpBar';
+    mesh.add(group);
+  }
+
+  updateHealthBar(entity) {
+    const bar = entity.mesh.getObjectByName('hpBar');
+    if (!bar) return;
+    bar.lookAt(this.camera.position);
+    const fill = bar.getObjectByName('hpFill');
+    if (!fill) return;
+    const maxHp = entity.maxHp || entity.spec?.hp || 100;
+    const pct = Math.max(0.01, Math.min(1, entity.hp / maxHp));
+    fill.scale.x = pct;
+    fill.position.x = -(1 - pct) * 4.7;
+    fill.material.color.setHex(pct > 0.55 ? 0x22c55e : pct > 0.28 ? 0xfacc15 : 0xef4444);
   }
 
   getGroundHeight(x, z) {
@@ -82,25 +115,23 @@ export class GameEngine {
     this.combat.bullets = [];
     this.combat.missiles = [];
     this.combat.explosions = [];
+    this.combat.smokePuffs = [];
   }
 
   setupEnvironment(mapKey) {
     this.clearScene();
     this.mapKey = mapKey;
 
-    // Bright sunny sky
     const skyColor = mapKey === 'desert' ? 0x60a5fa : 0x38bdf8;
     const fogColor = mapKey === 'desert' ? 0xfde68a : 0xbae6fd;
     this.scene.background = new THREE.Color(skyColor);
     this.scene.fog = new THREE.FogExp2(fogColor, 0.00011);
 
-    // Warm sun + bright sky light
     const sun = new THREE.DirectionalLight(0xfffbeb, 2.1);
     sun.position.set(1000, 1800, 700);
     this.scene.add(sun);
     this.scene.add(new THREE.HemisphereLight(0xe0f2fe, 0x4d7c0f, 1.05));
 
-    // Sun disc in the sky
     const sunDisc = new THREE.Mesh(
       new THREE.SphereGeometry(140, 16, 16),
       new THREE.MeshBasicMaterial({ color: 0xfef08a })
@@ -108,12 +139,11 @@ export class GameEngine {
     sunDisc.position.set(2200, 2600, -3200);
     this.scene.add(sunDisc);
 
-    // Mostly-land detailed terrain
+    // Sunny mostly-land terrain
     const size = 9000;
     const segs = 100;
     const geo = new THREE.PlaneGeometry(size, size, segs, segs);
     geo.rotateX(-Math.PI / 2);
-
     const pos = geo.attributes.position;
     const colors = [];
     const cGrass = new THREE.Color(mapKey === 'desert' ? 0xd9a05b : mapKey === 'archipelago' ? 0x22c55e : 0x3f8f3f);
@@ -121,11 +151,9 @@ export class GameEngine {
     const cSnow = new THREE.Color(0xf8fafc);
 
     for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i);
-      const z = pos.getZ(i);
+      const x = pos.getX(i), z = pos.getZ(i);
       const y = this.getGroundHeight(x, z);
       pos.setY(i, y);
-
       let c = cGrass.clone();
       if (y > 240) c.lerp(cSnow, Math.min(1, (y - 240) / 130));
       else if (y > 110) c.lerp(cRock, (y - 110) / 130);
@@ -135,14 +163,15 @@ export class GameEngine {
     geo.computeVertexNormals();
     this.scene.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 })));
 
-    // Central Airfield Runway + Buildings + Control Tower
+    // Central Runway
     const runway = new THREE.Mesh(
-      new THREE.BoxGeometry(40, 2, 580),
+      new THREE.BoxGeometry(44, 2, 620),
       new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.85 })
     );
     runway.position.set(0, 21, 0);
     this.scene.add(runway);
 
+    // Hangars & Tower
     const bMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.7 });
     const roofMat = new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.5 });
     for (let i = 0; i < 6; i++) {
@@ -157,7 +186,7 @@ export class GameEngine {
     tower.position.set(-55, 52, -40);
     this.scene.add(tower);
 
-    // Trees scattered on land
+    // Trees
     const trunkMat = new THREE.MeshStandardMaterial({ color: 0x713f12 });
     const leafMat = new THREE.MeshStandardMaterial({ color: mapKey === 'desert' ? 0x84cc16 : 0x15803d });
     for (let i = 0; i < 120; i++) {
@@ -176,7 +205,7 @@ export class GameEngine {
       this.scene.add(tree);
     }
 
-    // Fluffy sunlit clouds
+    // Clouds
     const cloudMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.78 });
     for (let i = 0; i < 36; i++) {
       const cloud = new THREE.Mesh(new THREE.BoxGeometry(210 + Math.random() * 200, 26, 130 + Math.random() * 140), cloudMat);
@@ -184,16 +213,31 @@ export class GameEngine {
       this.scene.add(cloud);
     }
 
-    // Glowing green AMMO & REPAIR RESUPPLY RINGS
-    const ringGeo = new THREE.TorusGeometry(42, 3.2, 10, 28);
+    // Green Resupply Rings
+    const ringGeo = new THREE.TorusGeometry(44, 3.4, 10, 28);
     const ringMat = new THREE.MeshBasicMaterial({ color: 0x22c55e });
-    const ringSpots = [[0, 260, -650], [0, 260, 650], [850, 310, 0], [-850, 310, 0]];
-    ringSpots.forEach(([x, y, z]) => {
+    [[0, 260, -650], [0, 260, 650], [850, 310, 0], [-850, 310, 0]].forEach(([x, y, z]) => {
       const ring = new THREE.Mesh(ringGeo, ringMat);
       ring.position.set(x, y, z);
       this.scene.add(ring);
       this.resupplyRings.push({ mesh: ring, cooldown: 0 });
     });
+  }
+
+  respawnOnRunway(entity) {
+    entity.hp = entity.maxHp;
+    entity.alive = true;
+    entity.ammo = entity.maxAmmo;
+    entity.missiles = entity.maxMissiles;
+    entity.mesh.position.set(0, 26, 230);
+    entity.mesh.rotation.set(0.06, 0, 0);
+    if (this.physics) {
+      this.physics.gearDown = true;
+      this.physics.speed = entity.spec.maxSpeed * 0.4;
+      this.physics.throttle = 0.75;
+    }
+    const g = entity.mesh.getObjectByName('gear');
+    if (g) g.visible = true;
   }
 
   showShowcaseJet(spec, livery) {
@@ -219,8 +263,7 @@ export class GameEngine {
 
     this.setupEnvironment(mapKey);
     const mesh = buildFighterJet(aircraftSpec, livery);
-    mesh.position.set(team === 'blue' ? -500 : 500, 320, 0);
-    mesh.lookAt(0, 320, 0);
+    this.attachHealthBar(mesh);
     this.scene.add(mesh);
 
     this.player = {
@@ -231,6 +274,7 @@ export class GameEngine {
       spec: aircraftSpec, kills: 0
     };
     this.physics = new FlightPhysics(aircraftSpec);
+    this.respawnOnRunway(this.player);
 
     if (spMode !== 'free_flight') {
       const enemyCount = spMode === 'survival' ? 3 : spMode === 'dogfight' ? 5 : 4;
@@ -245,12 +289,13 @@ export class GameEngine {
   spawnAI(team, idx) {
     const spec = AIRCRAFT[idx % AIRCRAFT.length];
     const mesh = buildFighterJet(spec, team === 'red' ? 'crimson' : 'steel');
-    mesh.position.set((Math.random() - 0.5) * 1600, 300 + Math.random() * 200, (Math.random() - 0.5) * 1600);
+    this.attachHealthBar(mesh);
+    mesh.position.set((Math.random() - 0.5) * 1400, 300 + Math.random() * 180, (Math.random() - 0.5) * 1400);
     this.scene.add(mesh);
     this.entities.push({
       id: `ai_${team}_${Date.now()}_${idx}`,
       name: team === 'red' ? `ACE-${(idx % 9) + 1}` : `WING-${(idx % 9) + 1}`,
-      isAI: true, team, mesh, hp: spec.hp, alive: true, spec, kills: 0
+      isAI: true, team, mesh, hp: spec.hp, maxHp: spec.hp, alive: true, spec, kills: 0
     });
   }
 
@@ -259,8 +304,9 @@ export class GameEngine {
     if (!existing) {
       const spec = AIRCRAFT.find(a => a.id === p.aircraft) || AIRCRAFT[0];
       const mesh = buildFighterJet(spec, p.team === 'red' ? 'crimson' : 'steel');
+      this.attachHealthBar(mesh);
       this.scene.add(mesh);
-      existing = { id: p.id, name: p.name, team: p.team, mesh, hp: p.hp, alive: true, isRemote: true, kills: 0 };
+      existing = { id: p.id, name: p.name, team: p.team, mesh, hp: p.hp || spec.hp, maxHp: spec.hp, alive: true, isRemote: true, kills: 0 };
       this.entities.push(existing);
     }
     if (p.p) existing.mesh.position.set(p.p[0], p.p[1], p.p[2]);
@@ -301,7 +347,7 @@ export class GameEngine {
       return;
     }
 
-    // Rotate resupply rings and check player pickup
+    // Resupply rings
     for (const r of this.resupplyRings) {
       r.mesh.rotation.y += dt * 1.4;
       r.cooldown = Math.max(0, r.cooldown - dt);
@@ -314,12 +360,12 @@ export class GameEngine {
       }
     }
 
-    // Smooth controls
+    // Controls
     const rollInput = (this.keys['KeyA'] || this.keys['ArrowLeft'] ? 1 : 0) - (this.keys['KeyD'] || this.keys['ArrowRight'] ? 1 : 0);
     const input = {
       pitch: (this.keys['KeyS'] || this.keys['ArrowDown'] ? 1 : 0) - (this.keys['KeyW'] || this.keys['ArrowUp'] ? 1 : 0),
       roll: rollInput,
-      yaw: ((this.keys['KeyQ'] ? 1 : 0) - (this.keys['KeyE'] ? 1 : 0)) + (this.arcade ? rollInput * 0.72 : 0),
+      yaw: ((this.keys['KeyQ'] ? 1 : 0) - (this.keys['KeyE'] ? 1 : 0)) + (this.arcade ? rollInput * 0.85 : 0),
       thrust: this.keys['ShiftLeft'] || this.keys['ShiftRight'],
       brake: this.keys['ControlLeft'] || this.keys['ControlRight']
     };
@@ -327,49 +373,62 @@ export class GameEngine {
     this.physics.update(this.player.mesh, input, dt, this.arcade);
     this.audio.updateEngine(this.physics.throttle, true);
 
-    const ab = this.player.mesh.getObjectByName('afterburner');
-    if (ab) ab.scale.set(1, 1, 0.5 + this.physics.throttle * 1.2);
+    // Auto-retract landing gear after takeoff
+    if (this.physics.gearDown && this.player.mesh.position.y > 65) {
+      this.physics.gearDown = false;
+      const g = this.player.mesh.getObjectByName('gear');
+      if (g) g.visible = false;
+      this.onKillFeed?.('Gear retracted!');
+    }
 
-    const minGround = this.getGroundHeight(this.player.mesh.position.x, this.player.mesh.position.z) + 14;
+    const ab = this.player.mesh.getObjectByName('afterburner');
+    if (ab) ab.scale.set(1, 1, 0.55 + this.physics.throttle * 1.35);
+
+    const minGround = this.getGroundHeight(this.player.mesh.position.x, this.player.mesh.position.z) + 5;
     if (this.player.mesh.position.y < minGround) {
       this.player.mesh.position.y = minGround;
-      this.player.hp -= 12 * dt;
     }
+
+    // Nearest enemy for aim-assist & missiles
+    const enemyTarget = this.entities.find(e => e.alive && e.team !== this.player.team) || null;
 
     // Weapons
     this.fireCooldown = Math.max(0, this.fireCooldown - dt);
     this.missileCooldown = Math.max(0, this.missileCooldown - dt);
     if (this.keys['Space'] && this.fireCooldown === 0 && this.player.ammo > 0) {
       this.player.ammo--;
-      this.fireCooldown = 0.08;
-      this.combat.fireBullet(this.player.mesh.position, this.player.mesh.quaternion, 'player', this.player.team);
+      this.fireCooldown = 0.07;
+      this.combat.fireBullet(this.player.mesh.position, this.player.mesh.quaternion, 'player', this.player.team, 720, enemyTarget);
     }
     if (this.keys['KeyF'] && this.missileCooldown === 0 && this.player.missiles > 0) {
       this.player.missiles--;
-      this.missileCooldown = 1.9;
-      const target = this.entities.find(e => e.alive && e.team !== this.player.team) || null;
-      this.combat.fireMissile(this.player.mesh.position, this.player.mesh.quaternion, 'player', this.player.team, target);
+      this.missileCooldown = 1.6;
+      this.combat.fireMissile(this.player.mesh.position, this.player.mesh.quaternion, 'player', this.player.team, enemyTarget);
     }
 
     const allTargets = [this.player, ...this.entities];
-    for (const e of this.entities) {
+    this.smokeTimer += dt;
+
+    for (const e of allTargets) {
+      this.updateHealthBar(e);
+      // Trailing damage smoke when under 50% HP
+      if (this.smokeTimer > 0.12 && e.alive && e.hp < (e.maxHp || 100) * 0.5) {
+        this.combat.spawnSmoke(e.mesh.position, 1.3, 0x334155);
+      }
       if (e.isAI) updateAIJet(e, allTargets, dt, this.difficulty, this.combat, (x, z) => this.getGroundHeight(x, z));
     }
+    if (this.smokeTimer > 0.12) this.smokeTimer = 0;
 
     this.combat.update(dt, allTargets, (victim, dmg, ownerId) => {
       victim.hp -= dmg;
       if (victim.hp <= 0 && victim.alive) {
         victim.alive = false;
-        this.combat.spawnExplosion(victim.mesh.position, 2.2);
+        this.combat.spawnExplosion(victim.mesh.position, 2.5);
         if (victim.id === 'player') {
           this.deaths++;
           this.scores.red++;
-          this.onKillFeed?.('Shot down! Respawning...');
-          setTimeout(() => {
-            this.player.hp = this.player.maxHp;
-            this.player.alive = true;
-            this.player.mesh.position.set(-500, 340, 0);
-          }, 2000);
+          this.onKillFeed?.('Shot down! Respawning on runway...');
+          setTimeout(() => this.respawnOnRunway(this.player), 1800);
         } else {
           if (ownerId === 'player') {
             this.kills++;
@@ -386,16 +445,15 @@ export class GameEngine {
           }
           if (victim.isAI && this.spMode !== 'survival') {
             setTimeout(() => {
-              victim.hp = victim.spec.hp;
+              victim.hp = victim.maxHp;
               victim.alive = true;
-              victim.mesh.position.set((Math.random() - 0.5) * 1800, 340, (Math.random() - 0.5) * 1800);
+              victim.mesh.position.set(0, 26, -240);
             }, 3000);
           }
         }
       }
     });
 
-    // Survival wave progression
     if (this.spMode === 'survival') {
       const aliveEnemies = this.entities.filter(e => e.team === 'red' && e.alive).length;
       if (aliveEnemies === 0) {
@@ -407,7 +465,7 @@ export class GameEngine {
 
     // Camera follow
     if (this.cameraMode === 0) {
-      const offset = new THREE.Vector3(0, 5.2, 18.5).applyQuaternion(this.player.mesh.quaternion);
+      const offset = new THREE.Vector3(0, 5.5, 19).applyQuaternion(this.player.mesh.quaternion);
       this.camera.position.lerp(this.player.mesh.position.clone().add(offset), Math.min(1, dt * 8));
       this.camera.lookAt(this.player.mesh.position);
     } else {
@@ -453,7 +511,6 @@ export class GameEngine {
     ctx.fillStyle = '#38bdf8';
     ctx.fillRect(68, 68, 4, 4);
 
-    // Resupply rings on radar (green dots)
     for (const r of this.resupplyRings) {
       const dx = (r.mesh.position.x - this.player.mesh.position.x) / 38;
       const dz = (r.mesh.position.z - this.player.mesh.position.z) / 38;
