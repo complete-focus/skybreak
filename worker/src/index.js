@@ -7,7 +7,8 @@ export default {
       const stub = env.GAME_ROOMS.get(id);
       return stub.fetch(request);
     }
-    return new Response('SKYBREAK Multiplayer Server OK', { status: 200 });
+    // Serve the game frontend (index.html, JS, CSS) from ./dist
+    return env.ASSETS.fetch(request);
   }
 };
 
