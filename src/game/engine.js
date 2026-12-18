@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { MAPS } from '../config/maps.js';
 import { AIRCRAFT } from '../config/aircraft.js';
 import { buildFighterJet } from '../core/models.js';
 import { FlightPhysics } from '../core/physics.js';
@@ -17,7 +16,7 @@ export class GameEngine {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.5, 10000);
+    this.camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.5, 11000);
     this.combat = new CombatSystem(this.scene, audio);
 
     this.mode = 'menu';
@@ -25,10 +24,12 @@ export class GameEngine {
     this.arcade = true;
     this.keys = {};
     this.entities = [];
+    this.resupplyRings = [];
     this.player = null;
     this.physics = null;
-    this.mapKey = 'desert';
+    this.mapKey = 'mountain';
     this.matchTime = 300;
+    this.wave = 1;
     this.scores = { blue: 0, red: 0 };
     this.kills = 0;
     this.deaths = 0;
@@ -41,29 +42,25 @@ export class GameEngine {
     window.addEventListener('keydown', (e) => {
       this.keys[e.code] = true;
       if (e.code === 'KeyC') this.cameraMode = (this.cameraMode + 1) % 2;
-      if (e.code === 'KeyG' && this.physics) {
+      if (e.code === 'KeyG' && this.physics && this.player) {
         this.physics.gearDown = !this.physics.gearDown;
-        const g = this.player?.mesh.getObjectByName('gear');
+        const g = this.player.mesh.getObjectByName('gear');
         if (g) g.visible = this.physics.gearDown;
       }
     });
     window.addEventListener('keyup', (e) => { this.keys[e.code] = false; });
 
-    this.setupEnvironment('mountain', 'clear');
-    this.showShowcaseJet(AIRCRAFT[4], 'steel');
     requestAnimationFrame((t) => this.loop(t));
   }
 
-  // Deterministic height function so terrain and collision match perfectly
   getGroundHeight(x, z) {
     const h =
-      Math.sin(x * 0.0011) * Math.cos(z * 0.0011) * 190 +
-      Math.sin(x * 0.0027 + 1.2) * 75 +
-      Math.cos(z * 0.0022 - 0.8) * 65 +
-      Math.sin((x + z) * 0.0005) * 140;
-    // Keep a flat valley/airfield near center
+      Math.sin(x * 0.001) * Math.cos(z * 0.001) * 180 +
+      Math.sin(x * 0.0025 + 1.1) * 65 +
+      Math.cos(z * 0.0021 - 0.7) * 55 +
+      Math.sin((x + z) * 0.0005) * 120;
     const dist = Math.hypot(x, z);
-    const blend = Math.min(1, Math.max(0, (dist - 350) / 500));
+    const blend = Math.min(1, Math.max(0, (dist - 360) / 520));
     return Math.max(0, h * blend + 20);
   }
 
@@ -81,35 +78,47 @@ export class GameEngine {
   clearScene() {
     while (this.scene.children.length > 0) this.scene.remove(this.scene.children[0]);
     this.entities = [];
+    this.resupplyRings = [];
     this.combat.bullets = [];
     this.combat.missiles = [];
     this.combat.explosions = [];
   }
 
-  setupEnvironment(mapKey, weather = 'clear') {
+  setupEnvironment(mapKey) {
     this.clearScene();
     this.mapKey = mapKey;
-    const m = MAPS[mapKey] || MAPS.mountain;
-    this.scene.background = new THREE.Color(m.skyTop);
-    const fogDensity = weather === 'fog' ? 0.00045 : weather === 'storm' ? 0.00038 : 0.00014;
-    this.scene.fog = new THREE.FogExp2(m.fogColor, fogDensity);
 
-    const sun = new THREE.DirectionalLight(0xfff5e0, weather === 'storm' ? 0.7 : 1.8);
-    sun.position.set(800, 1400, 600);
+    // Bright sunny sky
+    const skyColor = mapKey === 'desert' ? 0x60a5fa : 0x38bdf8;
+    const fogColor = mapKey === 'desert' ? 0xfde68a : 0xbae6fd;
+    this.scene.background = new THREE.Color(skyColor);
+    this.scene.fog = new THREE.FogExp2(fogColor, 0.00011);
+
+    // Warm sun + bright sky light
+    const sun = new THREE.DirectionalLight(0xfffbeb, 2.1);
+    sun.position.set(1000, 1800, 700);
     this.scene.add(sun);
-    this.scene.add(new THREE.HemisphereLight(0xcbe8ff, 0x3b4252, 0.95));
+    this.scene.add(new THREE.HemisphereLight(0xe0f2fe, 0x4d7c0f, 1.05));
 
-    // Mostly-land heightmap terrain mesh
+    // Sun disc in the sky
+    const sunDisc = new THREE.Mesh(
+      new THREE.SphereGeometry(140, 16, 16),
+      new THREE.MeshBasicMaterial({ color: 0xfef08a })
+    );
+    sunDisc.position.set(2200, 2600, -3200);
+    this.scene.add(sunDisc);
+
+    // Mostly-land detailed terrain
     const size = 9000;
-    const segs = 110;
+    const segs = 100;
     const geo = new THREE.PlaneGeometry(size, size, segs, segs);
     geo.rotateX(-Math.PI / 2);
 
     const pos = geo.attributes.position;
     const colors = [];
-    const cLow = new THREE.Color(mapKey === 'desert' ? 0xc29563 : mapKey === 'ocean' ? 0x0b4f6c : 0x2f6d3a);
-    const cMid = new THREE.Color(mapKey === 'desert' ? 0x9c6644 : 0x5c646d);
-    const cHigh = new THREE.Color(0xe5e7eb);
+    const cGrass = new THREE.Color(mapKey === 'desert' ? 0xd9a05b : mapKey === 'archipelago' ? 0x22c55e : 0x3f8f3f);
+    const cRock = new THREE.Color(mapKey === 'desert' ? 0xa16207 : 0x64748b);
+    const cSnow = new THREE.Color(0xf8fafc);
 
     for (let i = 0; i < pos.count; i++) {
       const x = pos.getX(i);
@@ -117,85 +126,132 @@ export class GameEngine {
       const y = this.getGroundHeight(x, z);
       pos.setY(i, y);
 
-      let c = cLow.clone();
-      if (y > 260) c.lerp(cHigh, Math.min(1, (y - 260) / 140));
-      else if (y > 120) c.lerp(cMid, (y - 120) / 140);
+      let c = cGrass.clone();
+      if (y > 240) c.lerp(cSnow, Math.min(1, (y - 240) / 130));
+      else if (y > 110) c.lerp(cRock, (y - 110) / 130);
       colors.push(c.r, c.g, c.b);
     }
-
     geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
     geo.computeVertexNormals();
+    this.scene.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 })));
 
-    const terrain = new THREE.Mesh(
-      geo,
-      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0.05 })
-    );
-    this.scene.add(terrain);
-
-    // Central runway / airfield strip
+    // Central Airfield Runway + Buildings + Control Tower
     const runway = new THREE.Mesh(
-      new THREE.BoxGeometry(36, 2, 540),
+      new THREE.BoxGeometry(40, 2, 580),
       new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.85 })
     );
     runway.position.set(0, 21, 0);
     this.scene.add(runway);
 
-    // Clouds
-    const cloudMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.42 });
-    for (let i = 0; i < 32; i++) {
-      const cloud = new THREE.Mesh(new THREE.BoxGeometry(220 + Math.random() * 240, 22, 140 + Math.random() * 140), cloudMat);
-      cloud.position.set((Math.random() - 0.5) * 6800, 680 + Math.random() * 420, (Math.random() - 0.5) * 6800);
+    const bMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.7 });
+    const roofMat = new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.5 });
+    for (let i = 0; i < 6; i++) {
+      const hangar = new THREE.Mesh(new THREE.BoxGeometry(48, 18, 36), bMat);
+      hangar.position.set(70, 29, -200 + i * 75);
+      this.scene.add(hangar);
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(50, 4, 38), roofMat);
+      roof.position.set(70, 40, -200 + i * 75);
+      this.scene.add(roof);
+    }
+    const tower = new THREE.Mesh(new THREE.BoxGeometry(16, 64, 16), bMat);
+    tower.position.set(-55, 52, -40);
+    this.scene.add(tower);
+
+    // Trees scattered on land
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x713f12 });
+    const leafMat = new THREE.MeshStandardMaterial({ color: mapKey === 'desert' ? 0x84cc16 : 0x15803d });
+    for (let i = 0; i < 120; i++) {
+      const tx = (Math.random() - 0.5) * 4200;
+      const tz = (Math.random() - 0.5) * 4200;
+      if (Math.hypot(tx, tz) < 340) continue;
+      const ty = this.getGroundHeight(tx, tz);
+      if (ty > 220) continue;
+      const tree = new THREE.Group();
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 3, 14, 6), trunkMat);
+      trunk.position.y = 7;
+      const crown = new THREE.Mesh(new THREE.ConeGeometry(12, 32, 6), leafMat);
+      crown.position.y = 26;
+      tree.add(trunk, crown);
+      tree.position.set(tx, ty, tz);
+      this.scene.add(tree);
+    }
+
+    // Fluffy sunlit clouds
+    const cloudMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.78 });
+    for (let i = 0; i < 36; i++) {
+      const cloud = new THREE.Mesh(new THREE.BoxGeometry(210 + Math.random() * 200, 26, 130 + Math.random() * 140), cloudMat);
+      cloud.position.set((Math.random() - 0.5) * 7000, 720 + Math.random() * 440, (Math.random() - 0.5) * 7000);
       this.scene.add(cloud);
     }
+
+    // Glowing green AMMO & REPAIR RESUPPLY RINGS
+    const ringGeo = new THREE.TorusGeometry(42, 3.2, 10, 28);
+    const ringMat = new THREE.MeshBasicMaterial({ color: 0x22c55e });
+    const ringSpots = [[0, 260, -650], [0, 260, 650], [850, 310, 0], [-850, 310, 0]];
+    ringSpots.forEach(([x, y, z]) => {
+      const ring = new THREE.Mesh(ringGeo, ringMat);
+      ring.position.set(x, y, z);
+      this.scene.add(ring);
+      this.resupplyRings.push({ mesh: ring, cooldown: 0 });
+    });
   }
 
   showShowcaseJet(spec, livery) {
     this.mode = 'hangar';
-    this.setupEnvironment(this.mapKey, 'clear');
+    this.setupEnvironment(this.mapKey);
     const mesh = buildFighterJet(spec, livery);
-    mesh.position.set(0, 140, 0);
+    mesh.position.set(0, 220, 0);
     this.scene.add(mesh);
     this.showcase = mesh;
   }
 
-  startMatch({ aircraftSpec, livery, mapKey, weather, spMode, difficulty, isMultiplayer, network, team = 'blue' }) {
+  startMatch({ aircraftSpec, livery, mapKey, spMode, difficulty, isMultiplayer, network, team = 'blue', callsign = 'You' }) {
     this.mode = 'playing';
     this.isMultiplayer = isMultiplayer;
     this.network = network;
     this.spMode = spMode;
     this.difficulty = difficulty;
     this.matchTime = 300;
+    this.wave = 1;
     this.scores = { blue: 0, red: 0 };
     this.kills = 0;
     this.deaths = 0;
 
-    this.setupEnvironment(mapKey, weather);
+    this.setupEnvironment(mapKey);
     const mesh = buildFighterJet(aircraftSpec, livery);
     mesh.position.set(team === 'blue' ? -500 : 500, 320, 0);
     mesh.lookAt(0, 320, 0);
     this.scene.add(mesh);
 
     this.player = {
-      id: 'player', mesh, team, alive: true,
+      id: 'player', name: callsign, mesh, team, alive: true,
       hp: aircraftSpec.hp, maxHp: aircraftSpec.hp,
-      ammo: aircraftSpec.ammo, missiles: aircraftSpec.missiles,
-      spec: aircraftSpec
+      ammo: aircraftSpec.ammo, maxAmmo: aircraftSpec.ammo,
+      missiles: aircraftSpec.missiles, maxMissiles: aircraftSpec.missiles,
+      spec: aircraftSpec, kills: 0
     };
     this.physics = new FlightPhysics(aircraftSpec);
 
-    if (!isMultiplayer && spMode !== 'free_flight') {
-      const count = spMode === 'survival' ? 6 : 4;
-      for (let i = 0; i < count; i++) this.spawnAI('red', i);
-      if (spMode === 'escort' || spMode === 'air_superiority') this.spawnAI('blue', 100);
+    if (spMode !== 'free_flight') {
+      const enemyCount = spMode === 'survival' ? 3 : spMode === 'dogfight' ? 5 : 4;
+      for (let i = 0; i < enemyCount; i++) this.spawnAI('red', i);
+      if (spMode === 'air_superiority' || spMode === 'escort' || isMultiplayer) {
+        this.spawnAI('blue', 100);
+        this.spawnAI('blue', 101);
+      }
     }
   }
 
   spawnAI(team, idx) {
-    const spec = AIRCRAFT[Math.min(idx % AIRCRAFT.length, 6)];
+    const spec = AIRCRAFT[idx % AIRCRAFT.length];
     const mesh = buildFighterJet(spec, team === 'red' ? 'crimson' : 'steel');
-    mesh.position.set((Math.random() - 0.5) * 1400, 320 + Math.random() * 220, (Math.random() - 0.5) * 1400);
+    mesh.position.set((Math.random() - 0.5) * 1600, 300 + Math.random() * 200, (Math.random() - 0.5) * 1600);
     this.scene.add(mesh);
-    this.entities.push({ id: `ai_${team}_${idx}`, isAI: true, team, mesh, hp: spec.hp, alive: true, spec });
+    this.entities.push({
+      id: `ai_${team}_${Date.now()}_${idx}`,
+      name: team === 'red' ? `ACE-${(idx % 9) + 1}` : `WING-${(idx % 9) + 1}`,
+      isAI: true, team, mesh, hp: spec.hp, alive: true, spec, kills: 0
+    });
   }
 
   syncRemotePlayer(p) {
@@ -204,7 +260,7 @@ export class GameEngine {
       const spec = AIRCRAFT.find(a => a.id === p.aircraft) || AIRCRAFT[0];
       const mesh = buildFighterJet(spec, p.team === 'red' ? 'crimson' : 'steel');
       this.scene.add(mesh);
-      existing = { id: p.id, name: p.name, team: p.team, mesh, hp: p.hp, alive: true, isRemote: true };
+      existing = { id: p.id, name: p.name, team: p.team, mesh, hp: p.hp, alive: true, isRemote: true, kills: 0 };
       this.entities.push(existing);
     }
     if (p.p) existing.mesh.position.set(p.p[0], p.p[1], p.p[2]);
@@ -226,8 +282,8 @@ export class GameEngine {
 
     if (this.mode === 'hangar' && this.showcase) {
       this.showcase.rotation.y += dt * 0.45;
-      this.camera.position.set(0, 144, 18);
-      this.camera.lookAt(0, 140, 0);
+      this.camera.position.set(0, 224, 19);
+      this.camera.lookAt(0, 220, 0);
       this.audio.updateEngine(0, false);
     } else if (this.mode === 'playing' && this.player) {
       this.updatePlay(dt);
@@ -245,12 +301,25 @@ export class GameEngine {
       return;
     }
 
-    // Easier arcade controls: A/D both roll AND gently steer!
+    // Rotate resupply rings and check player pickup
+    for (const r of this.resupplyRings) {
+      r.mesh.rotation.y += dt * 1.4;
+      r.cooldown = Math.max(0, r.cooldown - dt);
+      if (r.cooldown === 0 && this.player.mesh.position.distanceTo(r.mesh.position) < 55) {
+        this.player.hp = this.player.maxHp;
+        this.player.ammo = this.player.maxAmmo;
+        this.player.missiles = this.player.maxMissiles;
+        r.cooldown = 12;
+        this.onKillFeed?.('RESUPPLIED! Full HP, Ammo & Missiles');
+      }
+    }
+
+    // Smooth controls
     const rollInput = (this.keys['KeyA'] || this.keys['ArrowLeft'] ? 1 : 0) - (this.keys['KeyD'] || this.keys['ArrowRight'] ? 1 : 0);
     const input = {
       pitch: (this.keys['KeyS'] || this.keys['ArrowDown'] ? 1 : 0) - (this.keys['KeyW'] || this.keys['ArrowUp'] ? 1 : 0),
       roll: rollInput,
-      yaw: ((this.keys['KeyQ'] ? 1 : 0) - (this.keys['KeyE'] ? 1 : 0)) + (this.arcade ? rollInput * 0.65 : 0),
+      yaw: ((this.keys['KeyQ'] ? 1 : 0) - (this.keys['KeyE'] ? 1 : 0)) + (this.arcade ? rollInput * 0.72 : 0),
       thrust: this.keys['ShiftLeft'] || this.keys['ShiftRight'],
       brake: this.keys['ControlLeft'] || this.keys['ControlRight']
     };
@@ -258,15 +327,13 @@ export class GameEngine {
     this.physics.update(this.player.mesh, input, dt, this.arcade);
     this.audio.updateEngine(this.physics.throttle, true);
 
-    // Dynamic afterburner scale
     const ab = this.player.mesh.getObjectByName('afterburner');
-    if (ab) ab.scale.set(1, 1, 0.5 + this.physics.throttle * 1.1);
+    if (ab) ab.scale.set(1, 1, 0.5 + this.physics.throttle * 1.2);
 
-    // Keep above real terrain height
     const minGround = this.getGroundHeight(this.player.mesh.position.x, this.player.mesh.position.z) + 14;
     if (this.player.mesh.position.y < minGround) {
       this.player.mesh.position.y = minGround;
-      this.player.hp -= 15 * dt;
+      this.player.hp -= 12 * dt;
     }
 
     // Weapons
@@ -279,7 +346,7 @@ export class GameEngine {
     }
     if (this.keys['KeyF'] && this.missileCooldown === 0 && this.player.missiles > 0) {
       this.player.missiles--;
-      this.missileCooldown = 2.0;
+      this.missileCooldown = 1.9;
       const target = this.entities.find(e => e.alive && e.team !== this.player.team) || null;
       this.combat.fireMissile(this.player.mesh.position, this.player.mesh.quaternion, 'player', this.player.team, target);
     }
@@ -297,20 +364,27 @@ export class GameEngine {
         if (victim.id === 'player') {
           this.deaths++;
           this.scores.red++;
-          this.onKillFeed?.('You were shot down! Respawning...');
+          this.onKillFeed?.('Shot down! Respawning...');
           setTimeout(() => {
             this.player.hp = this.player.maxHp;
             this.player.alive = true;
             this.player.mesh.position.set(-500, 340, 0);
-          }, 2200);
+          }, 2000);
         } else {
           if (ownerId === 'player') {
             this.kills++;
+            this.player.kills++;
             this.scores[this.player.team]++;
-            this.onKillFeed?.(`You shot down ${victim.name || victim.id}!`);
-            if (this.isMultiplayer) this.network?.sendEvent({ type: 'kill', victim: victim.name || victim.id });
+            this.onKillFeed?.(`Eliminated ${victim.name}!`);
+            if (this.isMultiplayer) this.network?.sendEvent({ type: 'kill', victim: victim.name });
+          } else {
+            const attacker = this.entities.find(e => e.id === ownerId);
+            if (attacker) {
+              attacker.kills = (attacker.kills || 0) + 1;
+              this.scores[attacker.team]++;
+            }
           }
-          if (victim.isAI) {
+          if (victim.isAI && this.spMode !== 'survival') {
             setTimeout(() => {
               victim.hp = victim.spec.hp;
               victim.alive = true;
@@ -320,6 +394,16 @@ export class GameEngine {
         }
       }
     });
+
+    // Survival wave progression
+    if (this.spMode === 'survival') {
+      const aliveEnemies = this.entities.filter(e => e.team === 'red' && e.alive).length;
+      if (aliveEnemies === 0) {
+        this.wave++;
+        for (let i = 0; i < 2 + this.wave; i++) this.spawnAI('red', i + this.wave * 10);
+        this.onKillFeed?.(`WAVE ${this.wave} INCOMING!`);
+      }
+    }
 
     // Camera follow
     if (this.cameraMode === 0) {
@@ -340,6 +424,11 @@ export class GameEngine {
       }
     }
 
+    const leaderboard = [this.player, ...this.entities]
+      .sort((a, b) => (b.kills || 0) - (a.kills || 0))
+      .slice(0, 6)
+      .map(p => ({ name: p.name || 'Pilot', kills: p.kills || 0, team: p.team }));
+
     this.drawRadar();
     this.onHudUpdate?.({
       speed: Math.round(this.physics.speed * 1.94),
@@ -350,7 +439,9 @@ export class GameEngine {
       ammo: this.player.ammo,
       missiles: this.player.missiles,
       time: this.matchTime,
-      scores: this.scores
+      scores: this.scores,
+      wave: this.spMode === 'survival' ? `WAVE ${this.wave}` : '',
+      leaderboard
     });
   }
 
@@ -362,10 +453,19 @@ export class GameEngine {
     ctx.fillStyle = '#38bdf8';
     ctx.fillRect(68, 68, 4, 4);
 
+    // Resupply rings on radar (green dots)
+    for (const r of this.resupplyRings) {
+      const dx = (r.mesh.position.x - this.player.mesh.position.x) / 38;
+      const dz = (r.mesh.position.z - this.player.mesh.position.z) / 38;
+      if (Math.hypot(dx, dz) > 62) continue;
+      ctx.fillStyle = '#22c55e';
+      ctx.fillRect(70 + dx - 2, 70 + dz - 2, 4, 4);
+    }
+
     for (const e of this.entities) {
       if (!e.alive) continue;
-      const dx = (e.mesh.position.x - this.player.mesh.position.x) / 35;
-      const dz = (e.mesh.position.z - this.player.mesh.position.z) / 35;
+      const dx = (e.mesh.position.x - this.player.mesh.position.x) / 38;
+      const dz = (e.mesh.position.z - this.player.mesh.position.z) / 38;
       if (Math.hypot(dx, dz) > 62) continue;
       ctx.fillStyle = e.team === this.player.team ? '#60a5fa' : '#f87171';
       ctx.fillRect(70 + dx - 2, 70 + dz - 2, 4, 4);
