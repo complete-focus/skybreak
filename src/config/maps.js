@@ -1,42 +1,32 @@
 export const MAPS = {
-  ocean: {
-    name: 'Ocean Operations',
-    skyTop: 0x0b2545,
-    fogColor: 0x7aa6cc,
-    groundColor: 0x0a3d62,
-    islandColor: 0x2f5d50,
-    terrainHeight: 160,
-    waterLevel: 0,
-    boundary: 4200
+  mountain: {
+    name: 'Alpine Valleys',
+    sky: 0x38bdf8, fog: 0xbae6fd, groundLow: 0x3f8f3f, groundMid: 0x64748b, groundHigh: 0xf8fafc,
+    water: 0x0284c7, tree: 0x15803d, heightScale: 1.15
   },
   desert: {
-    name: 'Desert Conflict',
-    skyTop: 0x3b2f2f,
-    fogColor: 0xd4a373,
-    groundColor: 0xc29563,
-    islandColor: 0x9c6644,
-    terrainHeight: 240,
-    waterLevel: -80,
-    boundary: 4200
-  },
-  mountain: {
-    name: 'Mountain Range',
-    skyTop: 0x1d3557,
-    fogColor: 0xcbd5e1,
-    groundColor: 0x475569,
-    islandColor: 0xe2e8f0,
-    terrainHeight: 520,
-    waterLevel: -40,
-    boundary: 4200
+    name: 'Sunlit Canyon',
+    sky: 0x60a5fa, fog: 0xfde68a, groundLow: 0xd9a05b, groundMid: 0xb45309, groundHigh: 0xfef3c7,
+    water: 0x0ea5e9, tree: 0x65a30d, heightScale: 1.25
   },
   archipelago: {
-    name: 'Island Archipelago',
-    skyTop: 0x0369a1,
-    fogColor: 0x93c5fd,
-    groundColor: 0x0284c7,
-    islandColor: 0x166534,
-    terrainHeight: 210,
-    waterLevel: 0,
-    boundary: 4200
+    name: 'Tropical Islands',
+    sky: 0x0ea5e9, fog: 0xbae6fd, groundLow: 0x22c55e, groundMid: 0x4d7c0f, groundHigh: 0xe2e8f0,
+    water: 0x0369a1, tree: 0x16a34a, heightScale: 0.9
+  },
+  ocean: {
+    name: 'Sunny Coastline',
+    sky: 0x38bdf8, fog: 0xe0f2fe, groundLow: 0x4ade80, groundMid: 0x94a3b8, groundHigh: 0xf1f5f9,
+    water: 0x0284c7, tree: 0x15803d, heightScale: 0.75
+  },
+  volcano: {
+    name: 'Volcanic Caldera',
+    sky: 0x475569, fog: 0xfdba74, groundLow: 0x334155, groundMid: 0x1e293b, groundHigh: 0xea580c,
+    water: 0xef4444, tree: 0x44403c, heightScale: 1.4
+  },
+  tundra: {
+    name: 'Snowy Tundra',
+    sky: 0x7dd3fc, fog: 0xe0f2fe, groundLow: 0xe2e8f0, groundMid: 0x94a3b8, groundHigh: 0xffffff,
+    water: 0x0c4a6e, tree: 0x0f766e, heightScale: 1.05
   }
 };
