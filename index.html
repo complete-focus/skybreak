@@ -7,43 +7,47 @@
   <link rel="stylesheet" href="/src/style.css" />
 </head>
 <body>
-  <canvas id="game-canvas"></canvas>
+  <canvas id="game-canvas" class="hidden"></canvas>
 
-  <!-- MAIN MENU -->
-  <div id="main-menu" class="overlay">
-    <div class="brand">
-      <h1>SKYBREAK</h1>
-      <p class="subtitle">3D AERIAL COMBAT</p>
+  <!-- SEPARATE MAIN MENU -->
+  <div id="main-menu" class="menu-shell">
+    <div class="menu-card">
+      <div class="brand">
+        <h1>SKYBREAK</h1>
+        <p class="subtitle">3D AERIAL COMBAT</p>
+      </div>
+      <div class="selected-jet" id="selected-jet-banner"></div>
+      <div class="menu-buttons">
+        <button id="btn-play-sp" class="btn primary">Singleplayer</button>
+        <button id="btn-play-mp" class="btn accent">Play Online</button>
+        <button id="btn-hangar" class="btn">Aircraft Hangar (All Unlocked)</button>
+        <button id="btn-settings" class="btn">Settings</button>
+      </div>
+      <div class="controls-mini">
+        <b>Controls:</b> W/S Pitch · A/D Turn &amp; Bank · Shift Boost · Ctrl Brake · Space Cannon · F Missile · C Camera · G Gear
+      </div>
     </div>
-    <div class="menu-buttons">
-      <button id="btn-play-sp" class="btn primary">Singleplayer</button>
-      <button id="btn-play-mp" class="btn">Online Multiplayer</button>
-      <button id="btn-hangar" class="btn">Aircraft Hangar</button>
-      <button id="btn-progression" class="btn">Progression & Stats</button>
-      <button id="btn-settings" class="btn">Settings</button>
-    </div>
-    <div id="player-badge" class="badge"></div>
   </div>
 
-  <!-- SINGLEPLAYER MODAL -->
+  <!-- SINGLEPLAYER SETUP -->
   <div id="sp-panel" class="panel hidden">
     <h2>Singleplayer Mission</h2>
-    <label>Mission Type
+    <label>Mission Mode
       <select id="sp-mode">
-        <option value="air_superiority">Air Superiority</option>
-        <option value="dogfight">Dogfight</option>
-        <option value="survival">Survival (Waves)</option>
-        <option value="escort">Escort</option>
-        <option value="patrol">Patrol</option>
-        <option value="free_flight">Free Flight</option>
+        <option value="dogfight">Dogfight (Fast Arena)</option>
+        <option value="air_superiority">Air Superiority (Teams)</option>
+        <option value="survival">Survival (Endless Waves)</option>
+        <option value="escort">Escort Friendly Jet</option>
+        <option value="patrol">Patrol &amp; Skirmish</option>
+        <option value="free_flight">Free Flight (Explore)</option>
       </select>
     </label>
-    <label>Environment
+    <label>Sunny Environment
       <select id="sp-map">
-        <option value="ocean">Ocean Operations</option>
-        <option value="desert">Desert Conflict</option>
-        <option value="mountain">Mountain Range</option>
-        <option value="archipelago">Island Archipelago</option>
+        <option value="mountain">Alpine Valleys</option>
+        <option value="desert">Sunlit Canyon</option>
+        <option value="archipelago">Tropical Islands</option>
+        <option value="ocean">Sunny Coastline</option>
       </select>
     </label>
     <label>AI Difficulty
@@ -53,30 +57,21 @@
         <option value="hard">Ace (Hard)</option>
       </select>
     </label>
-    <label>Weather
-      <select id="sp-weather">
-        <option value="clear">Clear Skies</option>
-        <option value="fog">Coastal Fog</option>
-        <option value="storm">Storm</option>
-      </select>
-    </label>
     <div class="row">
       <button id="btn-sp-launch" class="btn primary">Launch Mission</button>
       <button class="btn close-panel">Back</button>
     </div>
   </div>
 
-  <!-- MULTIPLAYER LOBBY -->
+  <!-- SIMPLE ONLINE MULTIPLAYER -->
   <div id="mp-panel" class="panel hidden">
     <h2>Online Multiplayer</h2>
+    <p class="hint">Click <b>Join Random Room</b> to drop straight into a lobby with AI pilots + live players. Share your room code so friends can join! Max 12 players per room.</p>
     <label>Callsign
       <input id="mp-name" type="text" maxlength="16" placeholder="Pilot" />
     </label>
-    <label>Server WebSocket URL
-      <input id="mp-server" type="text" placeholder="wss://skybreak-multiplayer.YOURNAME.workers.dev" />
-    </label>
-    <label>Room Code (leave blank to create/join PUBLIC)
-      <input id="mp-room" type="text" maxlength="12" placeholder="PUBLIC" />
+    <label>Room Code (leave blank for random room)
+      <input id="mp-room" type="text" maxlength="12" placeholder="AUTO (e.g. SKY-482)" />
     </label>
     <label>Team
       <select id="mp-team">
@@ -84,19 +79,9 @@
         <option value="red">Red Squadron</option>
       </select>
     </label>
-    <label>Map
-      <select id="mp-map">
-        <option value="ocean">Ocean Operations</option>
-        <option value="desert">Desert Conflict</option>
-        <option value="mountain">Mountain Range</option>
-        <option value="archipelago">Island Archipelago</option>
-      </select>
-    </label>
-    <div id="mp-status" class="status-line">Not connected</div>
-    <div id="mp-players" class="player-list"></div>
+    <div id="mp-status" class="status-line">Ready to fly</div>
     <div class="row">
-      <button id="btn-mp-join" class="btn primary">Join Match</button>
-      <button id="btn-mp-leave" class="btn hidden">Disconnect</button>
+      <button id="btn-mp-join" class="btn primary">Join Random / Code Room</button>
       <button class="btn close-panel">Back</button>
     </div>
   </div>
@@ -104,22 +89,16 @@
   <!-- HANGAR -->
   <div id="hangar-panel" class="panel side-panel hidden">
     <h2>Aircraft Hangar</h2>
+    <p class="hint">All 10 jets unlocked. Each excels at its own playstyle.</p>
     <div id="aircraft-list" class="scroll-list"></div>
     <div id="aircraft-stats" class="stats-box"></div>
-    <label>Livery
+    <label>Paint Scheme
       <select id="hangar-livery"></select>
     </label>
     <div class="row">
-      <button id="btn-select-aircraft" class="btn primary">Select Aircraft</button>
+      <button id="btn-select-aircraft" class="btn primary">Fly This Jet</button>
       <button class="btn close-panel">Back</button>
     </div>
-  </div>
-
-  <!-- PROGRESSION -->
-  <div id="progression-panel" class="panel hidden">
-    <h2>Progression & Statistics</h2>
-    <div id="progression-content" class="stats-box"></div>
-    <button class="btn close-panel">Back</button>
   </div>
 
   <!-- SETTINGS -->
@@ -132,16 +111,12 @@
         <option value="high">High</option>
       </select>
     </label>
-    <label>Flight Assist (Arcade Mode)
+    <label>Arcade Flight Assist
       <input id="set-arcade" type="checkbox" checked />
     </label>
     <label>Master Volume
       <input id="set-vol" type="range" min="0" max="1" step="0.05" value="0.5" />
     </label>
-    <label>Mouse Control
-      <input id="set-mouse" type="checkbox" />
-    </label>
-    <p class="hint">Controls: W/S Pitch · A/D Roll · Q/E Yaw · Shift Thrust · Ctrl Brake · Space Cannon · F Missile · C Camera · G Gear</p>
     <button class="btn close-panel">Back</button>
   </div>
 
@@ -152,6 +127,7 @@
       <div id="hud-objective" class="objective"></div>
       <div id="hud-killfeed" class="killfeed"></div>
     </div>
+    <div id="hud-leaderboard" class="leaderboard hidden"></div>
     <div class="reticle"></div>
     <div class="hud-left">
       <div>SPD <b id="hud-speed">0</b> kt</div>
@@ -163,17 +139,18 @@
       <div>HP <b id="hud-hp">100</b>%</div>
       <div>GUN <b id="hud-ammo">600</b></div>
       <div>MSL <b id="hud-missiles">6</b></div>
-      <div id="hud-lock" class="lock-warn hidden">LOCK</div>
+      <div id="hud-wave" class="wave-badge"></div>
     </div>
     <canvas id="radar-canvas" width="140" height="140"></canvas>
     <div class="hud-bottom">
+      <span class="hint-bar">W/S Pitch · A/D Turn · Shift Boost · Space Gun · F Missile · C Cam</span>
       <button id="btn-pause" class="btn small">Exit Match</button>
     </div>
   </div>
 
   <!-- RESULTS SCREEN -->
   <div id="results-panel" class="panel hidden">
-    <h2 id="res-title">Mission Complete</h2>
+    <h2 id="res-title">Match Complete</h2>
     <div id="res-details" class="stats-box"></div>
     <button id="btn-res-menu" class="btn primary">Return to Menu</button>
   </div>
