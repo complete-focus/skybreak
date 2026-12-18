@@ -1,6 +1,9 @@
-name = "skybreak-multiplayer"
+name = "skybreak"
 main = "worker/src/index.js"
 compatibility_date = "2025-01-01"
+
+[assets]
+directory = "./dist"
 
 [[durable_objects.bindings]]
 name = "GAME_ROOMS"
