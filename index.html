@@ -2,17 +2,18 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SKYBREAK — 3D Aerial Combat</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>SKYBREAK — air combat</title>
   <link rel="stylesheet" href="/src/style.css" />
 </head>
 <body>
   <canvas id="game-canvas" class="hidden"></canvas>
 
-  <!-- SEPARATE MAIN MENU -->
+  <!-- MAIN MENU -->
   <div id="main-menu" class="menu-shell">
     <div class="menu-card">
       <div class="brand">
+        <span class="badge-pill">TACTICAL EDITION</span>
         <h1>SKYBREAK</h1>
         <p class="subtitle">3D AERIAL COMBAT</p>
       </div>
@@ -20,16 +21,16 @@
       <div class="menu-buttons">
         <button id="btn-play-sp" class="btn primary">Singleplayer</button>
         <button id="btn-play-mp" class="btn accent">Play Online</button>
-        <button id="btn-hangar" class="btn">Aircraft Hangar (All Unlocked)</button>
+        <button id="btn-hangar" class="btn">Aircraft Hangar (All 10 Unlocked)</button>
         <button id="btn-settings" class="btn">Settings</button>
       </div>
       <div class="controls-mini">
-        <b>Controls:</b> W/S Pitch · A/D Turn &amp; Bank · Shift Boost · Ctrl Brake · Space Cannon · F Missile · C Camera · G Gear
+        <b>PC:</b> W/S Pitch · A/D Turn · Shift Boost · Ctrl Brake · Space Gun · F Lock-On Missile · X Flares · C Cam
       </div>
     </div>
   </div>
 
-  <!-- SINGLEPLAYER SETUP -->
+  <!-- SINGLEPLAYER -->
   <div id="sp-panel" class="panel hidden">
     <h2>Singleplayer Mission</h2>
     <label>Mission Mode
@@ -42,12 +43,14 @@
         <option value="free_flight">Free Flight (Explore)</option>
       </select>
     </label>
-    <label>Sunny Environment
+    <label>Map Environment
       <select id="sp-map">
         <option value="mountain">Alpine Valleys</option>
         <option value="desert">Sunlit Canyon</option>
         <option value="archipelago">Tropical Islands</option>
         <option value="ocean">Sunny Coastline</option>
+        <option value="volcano">Volcanic Caldera</option>
+        <option value="tundra">Snowy Tundra</option>
       </select>
     </label>
     <label>AI Difficulty
@@ -63,14 +66,22 @@
     </div>
   </div>
 
-  <!-- SIMPLE ONLINE MULTIPLAYER -->
+  <!-- ONLINE MULTIPLAYER -->
   <div id="mp-panel" class="panel hidden">
     <h2>Online Multiplayer</h2>
-    <p class="hint">Click <b>Join Random Room</b> to drop straight into a lobby with AI pilots + live players. Share your room code so friends can join! Max 12 players per room.</p>
+    <p class="hint">Pick your region for lower delay. Leave Room Code blank to drop into a random room with a shareable code (max 12 players).</p>
     <label>Callsign
       <input id="mp-name" type="text" maxlength="16" placeholder="Pilot" />
     </label>
-    <label>Room Code (leave blank for random room)
+    <label>Server Region
+      <select id="mp-region">
+        <option value="EU">Europe (EU-West)</option>
+        <option value="US-E">North America East</option>
+        <option value="US-W">North America West</option>
+        <option value="APAC">Asia-Pacific</option>
+      </select>
+    </label>
+    <label>Room Code (optional)
       <input id="mp-room" type="text" maxlength="12" placeholder="AUTO (e.g. SKY-482)" />
     </label>
     <label>Team
@@ -79,9 +90,9 @@
         <option value="red">Red Squadron</option>
       </select>
     </label>
-    <div id="mp-status" class="status-line">Ready to fly</div>
+    <div id="mp-status" class="status-line">Ready to connect</div>
     <div class="row">
-      <button id="btn-mp-join" class="btn primary">Join Random / Code Room</button>
+      <button id="btn-mp-join" class="btn primary">Join Online Room</button>
       <button class="btn close-panel">Back</button>
     </div>
   </div>
@@ -89,7 +100,6 @@
   <!-- HANGAR -->
   <div id="hangar-panel" class="panel side-panel hidden">
     <h2>Aircraft Hangar</h2>
-    <p class="hint">All 10 jets unlocked. Each excels at its own playstyle.</p>
     <div id="aircraft-list" class="scroll-list"></div>
     <div id="aircraft-stats" class="stats-box"></div>
     <label>Paint Scheme
@@ -117,6 +127,9 @@
     <label>Master Volume
       <input id="set-vol" type="range" min="0" max="1" step="0.05" value="0.5" />
     </label>
+    <label>Show Mobile Touch Controls
+      <input id="set-touch" type="checkbox" />
+    </label>
     <button class="btn close-panel">Back</button>
   </div>
 
@@ -125,10 +138,19 @@
     <div class="hud-top">
       <div class="score-box"><span class="blue">BLUE <b id="hud-blue">0</b></span> · <span id="hud-timer">05:00</span> · <span class="red">RED <b id="hud-red">0</b></span></div>
       <div id="hud-objective" class="objective"></div>
+      <div id="hud-status-banner" class="status-banner hidden"></div>
       <div id="hud-killfeed" class="killfeed"></div>
     </div>
+
     <div id="hud-leaderboard" class="leaderboard hidden"></div>
-    <div class="reticle"></div>
+
+    <!-- Central Targeting Box -->
+    <div id="lock-reticle" class="reticle-box">
+      <div class="crosshair"></div>
+    </div>
+    <!-- Dynamic Target Marker (Red Locked / Yellow Out-Of-Range) -->
+    <div id="target-box" class="target-box hidden"><span id="target-label"></span></div>
+
     <div class="hud-left">
       <div>SPD <b id="hud-speed">0</b> kt</div>
       <div>ALT <b id="hud-alt">0</b> m</div>
@@ -139,16 +161,34 @@
       <div>HP <b id="hud-hp">100</b>%</div>
       <div>GUN <b id="hud-ammo">600</b></div>
       <div>MSL <b id="hud-missiles">6</b></div>
+      <div>FLR <b id="hud-flares">4</b></div>
       <div id="hud-wave" class="wave-badge"></div>
     </div>
-    <canvas id="radar-canvas" width="140" height="140"></canvas>
+
+    <canvas id="radar-canvas" width="136" height="136"></canvas>
+
+    <!-- Mobile Touch Controls -->
+    <div id="mobile-controls" class="mobile-controls hidden">
+      <div class="dpad">
+        <button data-key="KeyW" class="mbtn up">▲</button>
+        <button data-key="KeyA" class="mbtn left">◀</button>
+        <button data-key="KeyD" class="mbtn right">▶</button>
+        <button data-key="KeyS" class="mbtn down">▼</button>
+      </div>
+      <div class="actions">
+        <button data-key="ShiftLeft" class="mbtn act">BST</button>
+        <button data-key="KeyX" class="mbtn act">FLR</button>
+        <button data-key="KeyF" class="mbtn act danger">MSL</button>
+        <button data-key="Space" class="mbtn act fire">GUN</button>
+      </div>
+    </div>
+
     <div class="hud-bottom">
-      <span class="hint-bar">W/S Pitch · A/D Turn · Shift Boost · Space Gun · F Missile · C Cam</span>
       <button id="btn-pause" class="btn small">Exit Match</button>
     </div>
   </div>
 
-  <!-- RESULTS SCREEN -->
+  <!-- RESULTS -->
   <div id="results-panel" class="panel hidden">
     <h2 id="res-title">Match Complete</h2>
     <div id="res-details" class="stats-box"></div>
