@@ -41,6 +41,7 @@ export class GameEngine {
     this.smokeTimer = 0;
     this.shake = 0;
     this.lastLockBeep = 0;
+    this.lastWarningBeep = 0;
     this.lockedTarget = null;
     this.lastTime = performance.now();
 
@@ -53,25 +54,56 @@ export class GameEngine {
         const g = this.player.mesh.getObjectByName('gear');
         if (g) g.visible = this.physics.gearDown;
       }
-      if (e.code === 'KeyX' && this.mode === 'playing' && this.player?.alive) this.deployFlares();
+      if (e.code === 'KeyX' && !e.repeat && this.mode === 'playing' && this.player?.alive) {
+        this.deployFlares();
+      }
     });
     window.addEventListener('keyup', (e) => { this.keys[e.code] = false; });
 
     requestAnimationFrame((t) => this.loop(t));
   }
 
+  // Returns the closest active missile targeting the player, or null
+  getIncomingMissile() {
+    if (!this.player || !this.player.alive) return null;
+    let closest = null;
+    let bestDist = Infinity;
+    for (const m of this.combat.missiles) {
+      if (m.target === this.player && m.life > 0) {
+        const d = this.player.mesh.position.distanceTo(m.mesh.position);
+        if (d < bestDist) {
+          bestDist = d;
+          closest = m;
+        }
+      }
+    }
+    return closest ? { missile: closest, dist: Math.round(bestDist) } : null;
+  }
+
   deployFlares() {
-    if (!this.player || this.player.flares <= 0 || this.flareCooldown > 0) return;
+    if (!this.player || !this.player.alive || this.player.autoTakeoff) return;
+    if (this.player.flares <= 0 || this.flareCooldown > 0) return;
+
+    const incoming = this.getIncomingMissile();
+    if (!incoming) {
+      this.onKillFeed?.('NO INCOMING MISSILE — Flares stay ready');
+      return;
+    }
+
     this.player.flares--;
     this.flareCooldown = 3.0;
     this.audio.playFlare();
-    for (let i = 0; i < 6; i++) {
-      this.combat.spawnSmoke(this.player.mesh.position.clone().add(new THREE.Vector3((Math.random() - 0.5) * 14, -2, (Math.random() - 0.5) * 14)), 1.2, 0xfef08a);
+    for (let i = 0; i < 8; i++) {
+      this.combat.spawnSmoke(
+        this.player.mesh.position.clone().add(new THREE.Vector3((Math.random() - 0.5) * 16, -2, (Math.random() - 0.5) * 16)),
+        1.35,
+        0xfef08a
+      );
     }
     for (const m of this.combat.missiles) {
       if (m.target === this.player) m.target = null;
     }
-    this.onKillFeed?.('FLARES DEPLOYED — Missile lock broken!');
+    this.onKillFeed?.('FLARES DEPLOYED — Incoming missile defeated!');
   }
 
   stopGame() {
@@ -153,7 +185,6 @@ export class GameEngine {
     const m = MAPS[mapKey] || MAPS.mountain;
 
     this.scene.background = new THREE.Color(m.sky);
-    // Very light fog so other planes stay crystal clear across the valley
     this.scene.fog = new THREE.FogExp2(m.fog, 0.000055);
 
     const sun = new THREE.DirectionalLight(0xfffbeb, 2.2);
@@ -240,12 +271,19 @@ export class GameEngine {
       this.scene.add(cloud);
     }
 
-    // Resupply Rings
-    const ringGeo = new THREE.TorusGeometry(44, 3.4, 10, 28);
-    const ringMat = new THREE.MeshBasicMaterial({ color: 0x22c55e });
-    [[0, 260, -680], [0, 260, 680], [880, 310, 0], [-880, 310, 0]].forEach(([x, y, z]) => {
+    // Harder, smaller & far-spread Green Resupply Rings positioned safely above terrain
+    const ringGeo = new THREE.TorusGeometry(24, 2.2, 10, 28);
+    const ringSpots = [
+      [-2200, -2400, 260, 0.25],
+      [2450, -1950, 380, -0.35],
+      [-2350, 2250, 200, 0.45],
+      [2150, 2550, 340, -0.25]
+    ];
+    ringSpots.forEach(([x, z, clearance, tilt]) => {
+      const ringMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.95 });
       const ring = new THREE.Mesh(ringGeo, ringMat);
-      ring.position.set(x, y, z);
+      ring.position.set(x, this.getGroundHeight(x, z) + clearance, z);
+      ring.rotation.z = tilt;
       this.scene.add(ring);
       this.resupplyRings.push({ mesh: ring, cooldown: 0 });
     });
@@ -263,6 +301,11 @@ export class GameEngine {
     entity.autoTakeoff = true;
     entity.takeoffTimer = 0;
     entity.invincibleTimer = 5.0;
+
+    // Clear old missiles still trying to chase this entity
+    for (const m of this.combat.missiles) {
+      if (m.target === entity) m.target = null;
+    }
 
     if (entity.id === 'player' && this.physics) {
       this.physics.gearDown = true;
@@ -324,7 +367,6 @@ export class GameEngine {
     const spec = AIRCRAFT[idx % AIRCRAFT.length];
     const mesh = buildFighterJet(spec, team === 'red' ? 'crimson' : 'steel');
     this.attachHealthBar(mesh);
-    // Spawn closer so you immediately spot them ahead of the runway
     mesh.position.set((Math.random() - 0.5) * 900, 240 + Math.random() * 140, -650 - Math.random() * 450);
     mesh.rotation.set(0, 0, 0);
     this.scene.add(mesh);
@@ -359,7 +401,6 @@ export class GameEngine {
     }
   }
 
-  // Always show crisp 2D markers for every alive jet on screen (and clamped to edges)
   renderPlaneMarkers() {
     const container = document.getElementById('plane-markers');
     if (!container || !this.player) return;
@@ -447,21 +488,24 @@ export class GameEngine {
     this.shake = Math.max(0, this.shake - dt * 4);
     if (this.player.invincibleTimer > 0) this.player.invincibleTimer = Math.max(0, this.player.invincibleTimer - dt);
 
-    // Resupply rings
+    // Resupply rings (tighter 29m pickup radius, 20s cooldown with dim indicator)
     for (const r of this.resupplyRings) {
       r.mesh.rotation.y += dt * 1.4;
       r.cooldown = Math.max(0, r.cooldown - dt);
-      if (this.player.alive && r.cooldown === 0 && this.player.mesh.position.distanceTo(r.mesh.position) < 55) {
+      r.mesh.material.opacity = r.cooldown > 0 ? 0.2 : 0.95;
+      r.mesh.material.color.setHex(r.cooldown > 0 ? 0x64748b : 0x22c55e);
+
+      if (this.player.alive && r.cooldown === 0 && this.player.mesh.position.distanceTo(r.mesh.position) < 29) {
         this.player.hp = this.player.maxHp;
         this.player.ammo = this.player.maxAmmo;
         this.player.missiles = this.player.maxMissiles;
         this.player.flares = 4;
-        r.cooldown = 12;
+        r.cooldown = 20;
         this.onKillFeed?.('RESUPPLIED! Full HP, Ammo, Missiles & Flares');
       }
     }
 
-    // FIX: COMPLETELY FREEZE PLAYER CONTROLS & MOVEMENT WHEN DEAD/CRASHED
+    // Player movement / crash freeze / auto-takeoff
     if (!this.player.alive) {
       this.audio.updateEngine(0, false);
     } else if (this.player.autoTakeoff) {
@@ -493,7 +537,6 @@ export class GameEngine {
       this.physics.update(this.player.mesh, input, dt, this.arcade);
       this.audio.updateEngine(this.physics.throttle, true);
 
-      // REAL CRASHING — hides jet, freezes movement, triggers explosion & camera shake
       const groundY = this.getGroundHeight(this.player.mesh.position.x, this.player.mesh.position.z);
       if (this.player.mesh.position.y <= groundY + 2 && this.player.invincibleTimer <= 0) {
         this.player.alive = false;
@@ -517,7 +560,7 @@ export class GameEngine {
     this.updateLockOn();
     this.renderPlaneMarkers();
 
-    // Weapons (blocked when dead or taking off)
+    // Weapons
     this.fireCooldown = Math.max(0, this.fireCooldown - dt);
     this.missileCooldown = Math.max(0, this.missileCooldown - dt);
     if (this.player.alive && !this.player.autoTakeoff) {
@@ -587,6 +630,16 @@ export class GameEngine {
       }
     });
 
+    // Check incoming missile AFTER combat updates so destroyed/evaded missiles stop warning instantly
+    const incoming = this.getIncomingMissile();
+    if (incoming && this.player.alive) {
+      const beepInterval = Math.max(140, Math.min(520, incoming.dist * 0.45));
+      if (performance.now() - this.lastWarningBeep > beepInterval) {
+        this.lastWarningBeep = performance.now();
+        this.audio.playTone(1350, 920, 0.11, 'sawtooth', 0.13);
+      }
+    }
+
     if (this.spMode === 'survival') {
       const aliveEnemies = this.entities.filter(e => e.team === 'red' && e.alive).length;
       if (aliveEnemies === 0) {
@@ -635,6 +688,9 @@ export class GameEngine {
       ammo: this.player.ammo,
       missiles: this.player.missiles,
       flares: this.player.flares,
+      incomingMissile: Boolean(incoming),
+      incomingDist: incoming ? incoming.dist : null,
+      canFlare: Boolean(incoming && this.player.flares > 0 && this.flareCooldown <= 0),
       time: this.matchTime,
       scores: this.scores,
       wave: this.spMode === 'survival' ? `WAVE ${this.wave}` : '',
@@ -651,21 +707,43 @@ export class GameEngine {
     ctx.fillStyle = '#38bdf8';
     ctx.fillRect(66, 66, 4, 4);
 
+    // Resupply rings (clamped to radar edge when far away so you can still track them)
     for (const r of this.resupplyRings) {
-      const dx = (r.mesh.position.x - this.player.mesh.position.x) / 40;
-      const dz = (r.mesh.position.z - this.player.mesh.position.z) / 40;
-      if (Math.hypot(dx, dz) > 60) continue;
-      ctx.fillStyle = '#22c55e';
-      ctx.fillRect(68 + dx - 2, 68 + dz - 2, 4, 4);
+      let dx = (r.mesh.position.x - this.player.mesh.position.x) / 45;
+      let dz = (r.mesh.position.z - this.player.mesh.position.z) / 45;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 59) {
+        dx = (dx / dist) * 59;
+        dz = (dz / dist) * 59;
+      }
+      ctx.fillStyle = r.cooldown > 0 ? '#64748b' : '#22c55e';
+      ctx.fillRect(68 + dx - 2.5, 68 + dz - 2.5, 5, 5);
     }
 
+    // Other aircraft
     for (const e of this.entities) {
       if (!e.alive) continue;
-      const dx = (e.mesh.position.x - this.player.mesh.position.x) / 40;
-      const dz = (e.mesh.position.z - this.player.mesh.position.z) / 40;
+      const dx = (e.mesh.position.x - this.player.mesh.position.x) / 45;
+      const dz = (e.mesh.position.z - this.player.mesh.position.z) / 45;
       if (Math.hypot(dx, dz) > 60) continue;
       ctx.fillStyle = e.team === this.player.team ? '#60a5fa' : '#f87171';
       ctx.fillRect(68 + dx - 2, 68 + dz - 2, 4, 4);
+    }
+
+    // Incoming missiles chasing the player (flashing yellow dots)
+    for (const m of this.combat.missiles) {
+      if (m.target !== this.player) continue;
+      let dx = (m.mesh.position.x - this.player.mesh.position.x) / 45;
+      let dz = (m.mesh.position.z - this.player.mesh.position.z) / 45;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 58) {
+        dx = (dx / dist) * 58;
+        dz = (dz / dist) * 58;
+      }
+      ctx.fillStyle = (Math.floor(performance.now() / 120) % 2 === 0) ? '#facc15' : '#ef4444';
+      ctx.beginPath();
+      ctx.arc(68 + dx, 68 + dz, 3.5, 0, Math.PI * 2);
+      ctx.fill();
     }
   }
 }
