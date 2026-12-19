@@ -24,6 +24,8 @@ let partyMembers = [];
 let partyConfig = { mode: 'dogfight', map: 'mountain', aiEnabled: false, aiDiff: 'medium' };
 let resultsCountdownTimer = null;
 let activeRoomContext = null; // 'sp' | 'online' | 'party'
+let pendingConnectionKind = null; // 'party' | 'online' | null
+let partyMismatchError = false;
 
 const $ = (id) => document.getElementById(id);
 const panels = ['sp-panel', 'mp-panel', 'party-panel', 'party-lobby-panel', 'hangar-panel', 'settings-panel', 'results-panel'];
@@ -71,8 +73,12 @@ const showMenu = (keepParty = false) => {
     network.disconnect();
     inParty = false;
     partyCode = '';
+    partyHostId = null;
+    partyMembers = [];
   }
   activeRoomContext = null;
+  pendingConnectionKind = null;
+  partyMismatchError = false;
   engine.stopGame();
   clearMissileAlertUI();
   showPanel(null);
@@ -145,6 +151,7 @@ function toggleMpTeamSelect() {
 
 $('btn-party').onclick = () => {
   $('party-name').value = callsign;
+  $('party-entry-status').textContent = '';
   showPanel('party-panel');
 };
 
@@ -378,6 +385,8 @@ $('btn-sp-launch').onclick = () => {
 
 // PARTY LOBBY RENDER
 function openPartyLobby() {
+  activeRoomContext = null;
+  pendingConnectionKind = null;
   clearResultsTimer();
   engine.stopGame();
   clearMissileAlertUI();
@@ -472,6 +481,9 @@ const network = new NetworkClient({
     $('party-entry-status').textContent = s;
   },
   onWelcome: (msg) => {
+    const wasPartyRequest = pendingConnectionKind === 'party';
+    pendingConnectionKind = null;
+
     if (msg.kind === 'party') {
       inParty = true;
       partyCode = msg.roomCode;
@@ -479,6 +491,19 @@ const network = new NetworkClient({
       partyMembers = msg.players || [];
       partyConfig = msg.partyConfig || partyConfig;
       openPartyLobby();
+      return;
+    }
+
+    if (wasPartyRequest) {
+      partyMismatchError = true;
+      network.disconnect();
+      inParty = false;
+      partyCode = '';
+      partyHostId = null;
+      partyMembers = [];
+      showPanel('party-panel');
+      $('party-entry-status').textContent =
+        `Party lobby not returned by server (got kind="${msg.kind || 'missing'}"). Redeploy your Worker index.js.`;
       return;
     }
 
@@ -566,12 +591,12 @@ const network = new NetworkClient({
       activeRoomContext = null;
       openPartyLobby();
     } else if (msg.type === 'party_transfer') {
-      // Delay briefly so the old socket close finishes before opening the online match socket
       inParty = false;
       activeRoomContext = 'online';
       $('party-lobby-status').textContent = `Joining ${msg.region} room ${msg.roomCode}...`;
       network.disconnect();
       setTimeout(() => {
+        pendingConnectionKind = 'online';
         network.connect({
           baseUrl: MULTIPLAYER_SERVER_URL,
           kind: 'online',
@@ -610,6 +635,10 @@ const network = new NetworkClient({
   },
   onDisconnect: () => {
     $('mp-status').textContent = 'Disconnected (or room full)';
+    if (partyMismatchError) {
+      partyMismatchError = false;
+      return;
+    }
     $('party-entry-status').textContent = 'Party connection lost.';
   }
 });
@@ -621,6 +650,9 @@ $('btn-party-create').onclick = () => {
   callsign = $('party-name').value.trim() || 'Pilot';
   localStorage.setItem('skybreak_callsign', callsign);
   const code = randomCode('PRT');
+  partyMismatchError = false;
+  pendingConnectionKind = 'party';
+  $('party-entry-status').textContent = 'Creating party lobby...';
   network.connect({
     baseUrl: MULTIPLAYER_SERVER_URL,
     kind: 'party',
@@ -635,6 +667,9 @@ $('btn-party-join').onclick = () => {
   localStorage.setItem('skybreak_callsign', callsign);
   const code = $('party-code-input').value.trim().toUpperCase();
   if (!code) { $('party-entry-status').textContent = 'Enter a party code first.'; return; }
+  partyMismatchError = false;
+  pendingConnectionKind = 'party';
+  $('party-entry-status').textContent = `Joining party ${code}...`;
   network.connect({
     baseUrl: MULTIPLAYER_SERVER_URL,
     kind: 'party',
@@ -664,6 +699,8 @@ $('btn-mp-join').onclick = async () => {
     }
   }
 
+  partyMismatchError = false;
+  pendingConnectionKind = 'online';
   network.connect({
     baseUrl: MULTIPLAYER_SERVER_URL,
     kind: 'online',
