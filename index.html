@@ -3,29 +3,76 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>SKYBREAK — air combat</title>
+  <title>SKYBREAK — 3D Aerial Combat</title>
   <link rel="stylesheet" href="/src/style.css" />
 </head>
 <body>
   <canvas id="game-canvas" class="hidden"></canvas>
 
-  <!-- MAIN MENU -->
+  <!-- SLEEK ANIMATED MAIN MENU (SEPARATE FROM GAME) -->
   <div id="main-menu" class="menu-shell">
-    <div class="menu-card">
-      <div class="brand">
-        <span class="badge-pill">TACTICAL EDITION</span>
-        <h1>SKYBREAK</h1>
-        <p class="subtitle">3D AERIAL COMBAT</p>
+    <!-- Animated tactical background layers -->
+    <div class="bg-grid"></div>
+    <div class="bg-radar"></div>
+    <div class="bg-jet jet-1">✈</div>
+    <div class="bg-jet jet-2">✈</div>
+    <div class="bg-jet jet-3">✈</div>
+
+    <div class="menu-layout">
+      <div class="menu-left">
+        <div class="brand">
+          <div class="badge-row">
+            <span class="badge-pill">LIVE BUILD v6</span>
+            <span class="status-dot">●</span>
+            <span class="badge-text">SERVERS ONLINE</span>
+          </div>
+          <h1>SKYBREAK</h1>
+          <p class="subtitle">TACTICAL 3D AERIAL COMBAT</p>
+        </div>
+
+        <div class="selected-jet" id="selected-jet-banner"></div>
+
+        <div class="menu-buttons">
+          <button id="btn-play-sp" class="btn primary">
+            <span>Singleplayer</span><small>6 Modes · 6 Maps</small>
+          </button>
+          <button id="btn-play-mp" class="btn accent">
+            <span>Play Online</span><small>Regions · 12-Player Rooms</small>
+          </button>
+          <button id="btn-hangar" class="btn">
+            <span>Aircraft Hangar</span><small>All 10 Jets Unlocked</small>
+          </button>
+          <button id="btn-settings" class="btn">
+            <span>Settings</span><small>Graphics · Controls · Touch</small>
+          </button>
+        </div>
+
+        <div class="controls-mini">
+          <b>W/S</b> Pitch · <b>A/D</b> Turn · <b>Shift/Ctrl</b> Speed · <b>Space</b> Cannon · <b>F</b> Lock Missile · <b>X</b> Flares · <b>C</b> Cam
+        </div>
       </div>
-      <div class="selected-jet" id="selected-jet-banner"></div>
-      <div class="menu-buttons">
-        <button id="btn-play-sp" class="btn primary">Singleplayer</button>
-        <button id="btn-play-mp" class="btn accent">Play Online</button>
-        <button id="btn-hangar" class="btn">Aircraft Hangar (All 10 Unlocked)</button>
-        <button id="btn-settings" class="btn">Settings</button>
-      </div>
-      <div class="controls-mini">
-        <b>PC:</b> W/S Pitch · A/D Turn · Shift Boost · Ctrl Brake · Space Gun · F Lock-On Missile · X Flares · C Cam
+
+      <div class="menu-right">
+        <div class="showcase-card">
+          <div class="showcase-header">ACTIVE AIRFRAME</div>
+          <svg class="jet-svg" viewBox="0 0 240 160" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M120 12L132 54L212 96L212 112L134 94L130 128L162 146L162 156L120 144L78 156L78 146L110 128L106 94L28 112L28 96L108 54L120 12Z"
+                  fill="url(#jetGrad)" stroke="#38bdf8" stroke-width="2" />
+            <ellipse cx="120" cy="48" rx="7" ry="16" fill="#0ea5e9" fill-opacity="0.7" stroke="#bae6fd" stroke-width="1"/>
+            <defs>
+              <linearGradient id="jetGrad" x1="120" y1="12" x2="120" y2="156" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#334155"/>
+                <stop offset="1" stop-color="#0f172a"/>
+              </linearGradient>
+            </defs>
+          </svg>
+          <div class="telemetry-strip">
+            <div><small>MAX SPD</small><b id="menu-spd">310</b></div>
+            <div><small>AGILITY</small><b id="menu-trn">2.1</b></div>
+            <div><small>ARMOR</small><b id="menu-hp">120</b></div>
+            <div><small>MISSILES</small><b id="menu-msl">6</b></div>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -135,6 +182,9 @@
 
   <!-- IN-GAME HUD -->
   <div id="hud" class="hidden">
+    <!-- Container for 2D plane markers so you can ALWAYS see other aircraft -->
+    <div id="plane-markers"></div>
+
     <div class="hud-top">
       <div class="score-box"><span class="blue">BLUE <b id="hud-blue">0</b></span> · <span id="hud-timer">05:00</span> · <span class="red">RED <b id="hud-red">0</b></span></div>
       <div id="hud-objective" class="objective"></div>
@@ -144,11 +194,10 @@
 
     <div id="hud-leaderboard" class="leaderboard hidden"></div>
 
-    <!-- Central Targeting Box -->
+    <!-- Central Lock-On Box -->
     <div id="lock-reticle" class="reticle-box">
       <div class="crosshair"></div>
     </div>
-    <!-- Dynamic Target Marker (Red Locked / Yellow Out-Of-Range) -->
     <div id="target-box" class="target-box hidden"><span id="target-label"></span></div>
 
     <div class="hud-left">
