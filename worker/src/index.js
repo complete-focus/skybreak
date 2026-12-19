@@ -1,47 +1,85 @@
-const ROOM_PREFIX = {
-  party: 'PARTY',
-  dogfight: 'DF',
-  standard: 'STD'
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type'
 };
 
-function makeCode(prefix) {
-  return `${prefix}-${Math.floor(100 + Math.random() * 899)}`;
+const VALID_PARTY_MODES = ['dogfight', 'air_superiority', 'survival', 'escort', 'patrol', 'free_flight'];
+const VALID_DIFFS = ['easy', 'medium', 'hard'];
+
+function withCors(body, init = {}) {
+  const headers = new Headers(init.headers || {});
+  for (const [k, v] of Object.entries(CORS_HEADERS)) headers.set(k, v);
+  return new Response(body, { ...init, headers });
 }
 
-function cleanCode(raw, fallback) {
-  const cleaned = String(raw || '').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 14);
-  return cleaned || fallback;
-}
-
-function mmRoomId(env, region, mode) {
-  const m = mode === 'dogfight' ? 'DOGFIGHT' : 'STANDARD';
-  return env.GAME_ROOMS.idFromName(`MM-${region}-${m}`);
+function getRoomNamespace(env) {
+  if (env.GAME_ROOM) return env.GAME_ROOM;
+  if (env.ROOMS) return env.ROOMS;
+  if (env.MATCH_ROOM) return env.MATCH_ROOM;
+  if (env.GAME_ROOMS) return env.GAME_ROOMS;
+  return Object.values(env).find(
+    (v) => v && typeof v.idFromName === 'function' && typeof v.get === 'function'
+  );
 }
 
 export default {
   async fetch(request, env) {
+    if (request.method === 'OPTIONS') {
+      return withCors(null, { status: 204 });
+    }
+
+    const ns = getRoomNamespace(env);
+    if (!ns) {
+      return withCors(JSON.stringify({ error: 'No Durable Object binding found in env.' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+
     const url = new URL(request.url);
 
-    // Lightweight matchmaking API (uses existing GAME_ROOMS binding)
-    if (url.pathname === '/api/match') {
-      const region = (url.searchParams.get('region') || 'EU').toUpperCase();
-      const mode = url.searchParams.get('mode') === 'dogfight' ? 'dogfight' : 'standard';
-      const count = Math.max(1, Math.min(12, Number(url.searchParams.get('count')) || 1));
-      const stub = env.GAME_ROOMS.get(mmRoomId(env, region, mode));
-      return stub.fetch(`https://internal/mm-find?region=${encodeURIComponent(region)}&mode=${mode}&count=${count}`);
+    // Health check
+    if (url.pathname === '/health' || (url.pathname === '/' && request.headers.get('Upgrade')?.toLowerCase() !== 'websocket')) {
+      return withCors(JSON.stringify({ ok: true, service: 'skybreak-mp' }), {
+        headers: { 'Content-Type': 'application/json' }
+      });
     }
 
-    if (url.pathname === '/ws') {
-      const region = (url.searchParams.get('region') || 'EU').toUpperCase();
-      const modeRaw = (url.searchParams.get('mode') || 'standard').toLowerCase();
-      const mode = modeRaw === 'party' ? 'party' : modeRaw === 'dogfight' ? 'dogfight' : 'standard';
-      const room = cleanCode(url.searchParams.get('room'), mode === 'dogfight' ? 'DUEL' : 'PUBLIC');
-      const id = env.GAME_ROOMS.idFromName(`${region}-${ROOM_PREFIX[mode]}-${room}`);
-      const stub = env.GAME_ROOMS.get(id);
-      return stub.fetch(request);
+    // Matchmaking endpoint (/find or /matchmake)
+    if (url.pathname === '/find' || url.pathname === '/matchmake') {
+      const mmId = ns.idFromName('__MATCHMAKER__');
+      const mmStub = ns.get(mmId);
+      const res = await mmStub.fetch(`https://internal/find${url.search}`);
+      const text = await res.text();
+      return withCors(text, {
+        status: res.status,
+        headers: { 'Content-Type': 'application/json' }
+      });
     }
 
-    return env.ASSETS.fetch(request);
+    // WebSocket room connection
+    if (request.headers.get('Upgrade')?.toLowerCase() === 'websocket') {
+      const kind = (url.searchParams.get('kind') || 'online').toLowerCase() === 'party' ? 'party' : 'online';
+      const region = (url.searchParams.get('region') || 'NA').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 8) || 'NA';
+      const mode = (url.searchParams.get('mode') || 'public').toLowerCase() === 'dogfight' ? 'dogfight' : 'public';
+      const defaultRoom = kind === 'party' ? 'PRT-100' : mode === 'dogfight' ? 'DF-1' : 'PUB-1';
+      const room = (url.searchParams.get('room') || defaultRoom).toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 16) || defaultRoom;
+
+      const doKey = kind === 'party' ? `PARTY:${room}` : `ONLINE:${region}:${mode}:${room}`;
+      const id = ns.idFromName(doKey);
+      const stub = ns.get(id);
+
+      const forwardUrl = new URL(request.url);
+      forwardUrl.searchParams.set('kind', kind);
+      forwardUrl.searchParams.set('region', region);
+      forwardUrl.searchParams.set('mode', mode);
+      forwardUrl.searchParams.set('room', room);
+
+      return stub.fetch(new Request(forwardUrl.toString(), request));
+    }
+
+    return withCors('Not found', { status: 404 });
   }
 };
 
@@ -50,557 +88,599 @@ export class GameRoom {
     this.state = state;
     this.env = env;
 
-    // Matchmaker registry (used only when this DO is an MM-* instance)
+    // Matchmaker registry (used only on __MATCHMAKER__)
     this.registry = new Map();
 
-    // Active game/party room state
-    this.players = new Map();
-    this.scores = { blue: 0, red: 0 };
-    this.mode = 'standard';
-    this.region = 'EU';
-    this.roomCode = 'PUBLIC';
-    this.phase = 'waiting'; // 'lobby' | 'waiting' | 'playing' | 'ended'
+    // Active room state
+    this.clients = new Map();
+    this.kind = null; // 'party' | 'online'
+    this.roomCode = '';
+    this.region = 'NA';
+    this.mode = 'public'; // 'public' | 'dogfight'
     this.hostId = null;
+    this.partyConfig = { mode: 'dogfight', map: 'mountain', aiEnabled: false, aiDiff: 'medium' };
+    this.scores = { blue: 0, red: 0 };
+    this.phase = 'lobby'; // 'lobby' | 'waiting' | 'playing' | 'results'
     this.roundEndsAt = 0;
-    this.intermissionEndsAt = 0;
-    this.targetKills = 0;
-    this.roundWinner = null;
-    this.roundReason = null;
-    this.lastMatchResult = null;
-    this.tickTimer = null;
-
-    // Party lobby configuration
-    this.partyConfig = {
-      mode: 'dogfight',
-      map: 'mountain',
-      aiEnabled: false,
-      aiCount: 2,
-      difficulty: 'medium'
-    };
+    this.resultsEndsAt = 0;
+    this.roundTimer = null;
+    this.resultsTimer = null;
   }
 
   async fetch(request) {
     const url = new URL(request.url);
 
     // Internal matchmaker endpoints
-    if (url.pathname === '/mm-find') {
-      return this.handleMatchFind(url);
-    }
-    if (url.pathname === '/mm-update' && request.method === 'POST') {
-      return this.handleMatchUpdate(request);
+    if (url.hostname === 'internal') {
+      if (url.pathname === '/register' && request.method === 'POST') {
+        const data = await request.json();
+        const key = `${data.region}:${data.mode}:${data.roomCode}`;
+        if (!data.count || data.count <= 0) {
+          this.registry.delete(key);
+        } else {
+          this.registry.set(key, { ...data, updatedAt: Date.now() });
+        }
+        return new Response('ok');
+      }
+
+      if (url.pathname === '/find') {
+        const region = (url.searchParams.get('region') || 'NA').toUpperCase();
+        const mode = (url.searchParams.get('mode') || 'public').toLowerCase() === 'dogfight' ? 'dogfight' : 'public';
+        const size = Math.max(1, parseInt(url.searchParams.get('size') || '1', 10) || 1);
+        const maxPlayers = mode === 'dogfight' ? 2 : 12;
+        const prefix = mode === 'dogfight' ? 'DF' : 'PUB';
+
+        const now = Date.now();
+        for (const [k, v] of this.registry.entries()) {
+          if (now - v.updatedAt > 3600_000 || v.count <= 0) this.registry.delete(k);
+        }
+
+        const candidates = [];
+        for (const info of this.registry.values()) {
+          if (info.region === region && info.mode === mode && info.count + size <= maxPlayers) {
+            candidates.push(info);
+          }
+        }
+        candidates.sort((a, b) => b.count - a.count);
+
+        if (candidates.length > 0) {
+          const picked = candidates[0];
+          const team = picked.blue <= picked.red ? 'blue' : 'red';
+          return new Response(JSON.stringify({ region, roomCode: picked.roomCode, team }), {
+            headers: { 'Content-Type': 'application/json' }
+          });
+        }
+
+        let num = 1;
+        while (this.registry.has(`${region}:${mode}:${prefix}-${num}`)) num++;
+        return new Response(JSON.stringify({ region, roomCode: `${prefix}-${num}`, team: 'blue' }), {
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
     }
 
-    if (request.headers.get('Upgrade') !== 'websocket') {
-      return new Response('Expected WebSocket', { status: 426 });
+    if (request.headers.get('Upgrade')?.toLowerCase() === 'websocket') {
+      return this.handleWebSocket(request, url);
     }
 
-    const region = (url.searchParams.get('region') || 'EU').toUpperCase();
-    const modeRaw = (url.searchParams.get('mode') || 'standard').toLowerCase();
-    const mode = modeRaw === 'party' ? 'party' : modeRaw === 'dogfight' ? 'dogfight' : 'standard';
-    const room = cleanCode(url.searchParams.get('room'), 'PUBLIC');
+    return new Response('Not found', { status: 404 });
+  }
 
-    if (this.players.size === 0) {
-      this.mode = mode;
+  clearTimers() {
+    if (this.roundTimer) { clearTimeout(this.roundTimer); this.roundTimer = null; }
+    if (this.resultsTimer) { clearTimeout(this.resultsTimer); this.resultsTimer = null; }
+  }
+
+  handleWebSocket(_request, url) {
+    const kind = url.searchParams.get('kind') === 'party' ? 'party' : 'online';
+    const region = (url.searchParams.get('region') || 'NA').toUpperCase();
+    const mode = url.searchParams.get('mode') === 'dogfight' ? 'dogfight' : 'public';
+    const room = (url.searchParams.get('room') || 'PRT-100').toUpperCase();
+    const name = (url.searchParams.get('name') || 'Pilot').trim().slice(0, 16) || 'Pilot';
+    const requestedTeam = (url.searchParams.get('team') || '').toLowerCase();
+    const aircraft = (url.searchParams.get('aircraft') || '').trim().slice(0, 32);
+
+    const maxPlayers = kind === 'online' && mode === 'dogfight' ? 2 : 12;
+    if (this.clients.size >= maxPlayers) {
+      return new Response('Room full', { status: 409 });
+    }
+
+    if (!this.kind) {
+      this.kind = kind;
       this.region = region;
+      this.mode = mode;
       this.roomCode = room;
-      this.phase = mode === 'party' ? 'lobby' : mode === 'dogfight' ? 'waiting' : 'playing';
-      this.scores = { blue: 0, red: 0 };
-      this.roundEndsAt = mode === 'standard' ? Date.now() + 300_000 : 0;
-      this.targetKills = mode === 'dogfight' ? 3 : 0;
-      this.hostId = null;
+      this.phase = kind === 'party' ? 'lobby' : (mode === 'dogfight' ? 'waiting' : 'playing');
     }
-
-    const maxPlayers = this.mode === 'dogfight' ? 2 : 12;
-    if (this.players.size >= maxPlayers) {
-      return new Response(`Room is full (${maxPlayers}/${maxPlayers} max)`, { status: 403 });
-    }
-
-    // Lazily enforce timer checks
-    this.checkTimers();
 
     const id = crypto.randomUUID().slice(0, 8);
-    const name = (url.searchParams.get('name') || 'Pilot').replace(/[<>]/g, '').trim().slice(0, 16) || 'Pilot';
-    const aircraft = url.searchParams.get('aircraft') || 'f_valkyrie';
+    const blueCount = [...this.clients.values()].filter(c => c.team === 'blue').length;
+    const redCount = [...this.clients.values()].filter(c => c.team === 'red').length;
 
-    let team = url.searchParams.get('team') === 'red' ? 'red' : 'blue';
-    if (this.mode === 'dogfight') {
-      const hasBlue = Array.from(this.players.values()).some(p => p.team === 'blue');
-      team = hasBlue ? 'red' : 'blue';
+    let team;
+    if (kind === 'online' && mode === 'dogfight') {
+      const existing = [...this.clients.values()][0];
+      team = existing ? (existing.team === 'blue' ? 'red' : 'blue') : 'blue';
+    } else if (requestedTeam === 'blue' || requestedTeam === 'red') {
+      team = requestedTeam;
+    } else {
+      team = blueCount <= redCount ? 'blue' : 'red';
     }
 
-    if (!this.hostId) this.hostId = id;
+    if (kind === 'party' && !this.hostId) this.hostId = id;
 
     const pair = new WebSocketPair();
-    const [client, server] = Object.values(pair);
-    server.accept();
+    const clientWs = pair[0];
+    const serverWs = pair[1];
+    serverWs.accept();
 
-    const queueIndex = this.players.size;
-    const player = {
+    const client = {
+      ws: serverWs,
       id,
       name,
       team,
       aircraft,
       kills: 0,
       deaths: 0,
-      hp: 100,
       alive: true,
-      shield: true,
-      p: [0, 26, 250 + queueIndex * 34],
-      q: [0, 0, 0, 1],
-      ws: server
+      queueIndex: this.clients.size,
+      hp: undefined,
+      p: undefined,
+      q: undefined
     };
-    this.players.set(id, player);
-    this.ensureTickTimer();
+    this.clients.set(id, client);
 
-    // Send welcome snapshot
-    server.send(JSON.stringify({
-      type: 'welcome',
-      id,
-      room: this.roomCode,
-      region: this.region,
-      mode: this.mode,
-      phase: this.phase,
-      team: player.team,
-      hostId: this.hostId,
-      queueIndex,
-      roundEndsAt: this.roundEndsAt,
-      intermissionEndsAt: this.intermissionEndsAt,
-      targetKills: this.targetKills,
-      scores: this.scores,
-      partyConfig: this.partyConfig,
-      lastMatchResult: this.phase === 'ended' ? this.lastMatchResult : null,
-      players: this.serializePlayers()
-    }));
-
-    this.broadcast({ type: 'join', player: this.publicPlayer(player), hostId: this.hostId }, id);
-    if (this.mode === 'party') {
-      this.broadcastPartyState();
-    }
-
-    // Start 1v1 dogfight automatically once both players are connected
-    if (this.mode === 'dogfight' && this.players.size === 2 && this.phase === 'waiting') {
-      this.startRound();
-    }
-
-    this.reportToMatchmaker();
-
-    server.addEventListener('message', (event) => {
-      try {
-        const msg = JSON.parse(event.data);
-        this.checkTimers();
-
-        if (msg.type === 'state' && Array.isArray(msg.p) && Array.isArray(msg.q)) {
-          player.p = msg.p.map(n => Math.max(-5500, Math.min(5500, Number(n) || 0)));
-          player.q = msg.q.map(n => Number(n) || 0);
-          player.hp = Math.max(0, Math.min(500, Number(msg.hp) || 0));
-          player.alive = msg.alive !== false;
-          player.shield = Boolean(msg.shield);
-          this.broadcast({
-            type: 'state',
-            id,
-            p: player.p,
-            q: player.q,
-            hp: player.hp,
-            alive: player.alive,
-            shield: player.shield
-          }, id);
-        } else if (msg.type === 'damage' && this.phase === 'playing') {
-          const target = this.players.get(msg.targetId);
-          if (target && target.id !== id && target.team !== player.team && !target.shield) {
-            const dmg = Math.max(1, Math.min(180, Number(msg.dmg) || 0));
-            try {
-              target.ws.send(JSON.stringify({
-                type: 'damage',
-                ownerId: id,
-                ownerName: player.name,
-                dmg,
-                weapon: msg.weapon === 'missile' ? 'missile' : 'cannon'
-              }));
-            } catch {}
-          }
-        } else if (msg.type === 'died' && this.phase === 'playing') {
-          player.deaths++;
-          player.alive = false;
-          player.hp = 0;
-
-          const killer = msg.killerId ? this.players.get(msg.killerId) : null;
-          let killerName = msg.cause === 'crash' ? 'Terrain' : 'Enemy';
-          if (killer && killer.id !== player.id) {
-            killer.kills++;
-            this.scores[killer.team] = (this.scores[killer.team] || 0) + 1;
-            killerName = killer.name;
-          } else {
-            const opp = player.team === 'blue' ? 'red' : 'blue';
-            if (this.mode === 'dogfight' || this.mode === 'standard') {
-              this.scores[opp] = (this.scores[opp] || 0) + 1;
-            } else if (this.mode === 'party' && this.partyConfig.mode !== 'free_flight') {
-              this.scores[opp] = (this.scores[opp] || 0) + 1;
-            }
-          }
-
-          this.broadcast({
-            type: 'kill',
-            killer: killerName,
-            victim: player.name,
-            cause: msg.cause || 'combat',
-            scores: this.scores,
-            players: this.serializePlayers()
-          });
-          this.checkScoreWin();
-        } else if (msg.type === 'ai_kill' && this.phase === 'playing') {
-          // Only allow AI kill credit when playing a party mode with AI enabled
-          if (this.mode === 'party' && this.partyConfig.aiEnabled) {
-            player.kills++;
-            this.scores[player.team] = (this.scores[player.team] || 0) + 1;
-            this.broadcast({
-              type: 'kill',
-              killer: player.name,
-              victim: String(msg.victim || 'AI').slice(0, 16),
-              scores: this.scores,
-              players: this.serializePlayers()
-            });
-            this.checkScoreWin();
-          }
-        } else if (msg.type === 'party_config' && this.mode === 'party' && id === this.hostId) {
-          const allowedModes = ['dogfight', 'team_battle', 'air_superiority', 'survival', 'escort', 'free_flight'];
-          if (allowedModes.includes(msg.mode)) this.partyConfig.mode = msg.mode;
-          if (typeof msg.map === 'string') this.partyConfig.map = msg.map.slice(0, 20);
-          if (typeof msg.aiEnabled === 'boolean') this.partyConfig.aiEnabled = msg.aiEnabled;
-          if (msg.aiCount !== undefined) this.partyConfig.aiCount = Math.max(0, Math.min(8, Number(msg.aiCount) || 0));
-          if (['easy', 'medium', 'hard'].includes(msg.difficulty)) this.partyConfig.difficulty = msg.difficulty;
-          this.broadcastPartyState();
-        } else if (msg.type === 'party_set_team' && this.mode === 'party' && id === this.hostId) {
-          const target = this.players.get(msg.targetId);
-          if (target) {
-            target.team = msg.team === 'red' ? 'red' : 'blue';
-            this.broadcastPartyState();
-          }
-        } else if (msg.type === 'party_start' && this.mode === 'party' && id === this.hostId) {
-          this.startRound();
-        } else if (msg.type === 'party_return_lobby' && this.mode === 'party' && id === this.hostId) {
-          this.phase = 'lobby';
-          this.roundEndsAt = 0;
-          this.intermissionEndsAt = 0;
-          this.broadcastPartyState();
-        } else if (msg.type === 'party_queue' && this.mode === 'party' && id === this.hostId) {
-          this.handlePartyQueue();
-        }
-      } catch {}
+    serverWs.addEventListener('message', (evt) => {
+      this.handleMessage(client, evt.data);
     });
+    serverWs.addEventListener('close', () => this.handleLeave(client));
+    serverWs.addEventListener('error', () => this.handleLeave(client));
 
-    server.addEventListener('close', () => {
-      this.players.delete(id);
-      if (this.hostId === id) {
-        this.hostId = this.players.keys().next().value || null;
-      }
+    if (kind === 'party') {
+      this.send(serverWs, {
+        type: 'welcome',
+        kind: 'party',
+        id,
+        roomCode: this.roomCode,
+        hostId: this.hostId,
+        partyConfig: this.partyConfig,
+        players: this.serializePlayers()
+      });
 
-      this.broadcast({ type: 'leave', id, hostId: this.hostId });
-
-      if (this.mode === 'party') {
-        this.broadcastPartyState();
-      } else if (this.mode === 'dogfight' && this.players.size < 2 && this.phase === 'playing') {
-        this.phase = 'waiting';
-        this.roundEndsAt = 0;
-        this.broadcast({ type: 'waiting_opponent', players: this.serializePlayers() });
-      }
-
-      if (this.players.size === 0 && this.tickTimer) {
-        clearInterval(this.tickTimer);
-        this.tickTimer = null;
-      }
-      this.reportToMatchmaker();
-    });
-
-    return new Response(null, { status: 101, webSocket: client });
-  }
-
-  ensureTickTimer() {
-    if (this.tickTimer) return;
-    this.tickTimer = setInterval(() => this.checkTimers(), 1000);
-  }
-
-  checkTimers() {
-    if (this.players.size === 0) return;
-    const now = Date.now();
-    if (this.phase === 'playing' && this.roundEndsAt > 0 && now >= this.roundEndsAt) {
-      this.endRound('time_up');
-    } else if (this.phase === 'ended' && this.intermissionEndsAt > 0 && now >= this.intermissionEndsAt) {
-      if (this.mode === 'party') {
-        this.phase = 'lobby';
-        this.intermissionEndsAt = 0;
-        this.broadcastPartyState();
-      } else if (this.mode === 'dogfight' && this.players.size < 2) {
-        this.phase = 'waiting';
-        this.intermissionEndsAt = 0;
-        this.broadcast({ type: 'waiting_opponent', players: this.serializePlayers() });
-      } else {
-        this.startRound();
-      }
-    }
-  }
-
-  checkScoreWin() {
-    if (this.phase !== 'playing') return;
-    if (this.mode === 'dogfight') {
-      const top = Array.from(this.players.values()).find(p => p.kills >= 3);
-      if (top) this.endRound('score_limit', top.name);
-      else if (this.scores.blue >= 3 || this.scores.red >= 3) this.endRound('score_limit');
-    } else if (this.mode === 'party') {
-      if (this.partyConfig.mode === 'dogfight') {
-        const top = Array.from(this.players.values()).find(p => p.kills >= 3);
-        if (top) this.endRound('score_limit', top.name);
-        else if (this.scores.blue >= 3 || this.scores.red >= 3) this.endRound('score_limit');
-      } else if (this.partyConfig.mode === 'air_superiority') {
-        if (this.scores.blue >= 10 || this.scores.red >= 10) this.endRound('score_limit');
-      }
-    }
-  }
-
-  startRound() {
-    this.phase = 'playing';
-    this.scores = { blue: 0, red: 0 };
-    this.intermissionEndsAt = 0;
-    this.roundWinner = null;
-    this.roundReason = null;
-    this.lastMatchResult = null;
-
-    const effectiveMode = this.mode === 'party' ? this.partyConfig.mode : this.mode;
-    const duration =
-      effectiveMode === 'free_flight' ? 0 :
-      effectiveMode === 'survival' ? 0 :
-      effectiveMode === 'dogfight' ? 180_000 :
-      effectiveMode === 'escort' ? 180_000 :
-      300_000;
-    this.targetKills = effectiveMode === 'dogfight' ? 3 : effectiveMode === 'air_superiority' ? 10 : 0;
-    this.roundEndsAt = duration > 0 ? Date.now() + duration : 0;
-
-    let idx = 0;
-    for (const p of this.players.values()) {
-      p.kills = 0;
-      p.deaths = 0;
-      p.hp = 100;
-      p.alive = true;
-      p.p = [0, 26, 250 + idx * 34];
-      idx++;
-    }
-
-    const payload = {
-      type: this.mode === 'party' ? 'party_started' : 'round_reset',
-      mode: this.mode,
-      partyConfig: this.partyConfig,
-      roundEndsAt: this.roundEndsAt,
-      targetKills: this.targetKills,
-      scores: this.scores,
-      players: this.serializePlayers()
-    };
-    this.broadcast(payload);
-    this.reportToMatchmaker();
-  }
-
-  endRound(reason, forcedWinnerName = null) {
-    if (this.phase === 'ended') return;
-    this.phase = 'ended';
-    this.roundEndsAt = 0;
-    this.intermissionEndsAt = Date.now() + 12_000;
-    this.roundReason = reason;
-
-    const leaderboard = this.serializePlayers().sort((a, b) => (b.kills - a.kills) || (a.deaths - b.deaths));
-    const effectiveMode = this.mode === 'party' ? this.partyConfig.mode : this.mode;
-
-    let winner = 'draw';
-    let winnerLabel = 'DRAW';
-    if (effectiveMode === 'dogfight') {
-      if (forcedWinnerName) {
-        winner = 'player';
-        winnerLabel = `${forcedWinnerName} WINS`;
-      } else if (leaderboard.length >= 2 && leaderboard[0].kills !== leaderboard[1].kills) {
-        winner = leaderboard[0].team;
-        winnerLabel = `${leaderboard[0].name} WINS`;
-      } else if (this.scores.blue > this.scores.red) {
-        winner = 'blue';
-        winnerLabel = 'BLUE WINS';
-      } else if (this.scores.red > this.scores.blue) {
-        winner = 'red';
-        winnerLabel = 'RED WINS';
-      }
-    } else if (this.scores.blue > this.scores.red) {
-      winner = 'blue';
-      winnerLabel = 'BLUE SQUADRON WINS';
-    } else if (this.scores.red > this.scores.blue) {
-      winner = 'red';
-      winnerLabel = 'RED SQUADRON WINS';
-    }
-
-    this.lastMatchResult = {
-      winner,
-      winnerLabel,
-      reason,
-      scores: { ...this.scores },
-      leaderboard,
-      intermissionEndsAt: this.intermissionEndsAt
-    };
-
-    this.broadcast({
-      type: 'round_end',
-      ...this.lastMatchResult
-    });
-    this.reportToMatchmaker();
-  }
-
-  async handlePartyQueue() {
-    const count = Math.max(1, this.players.size);
-    try {
-      const mmId = mmRoomId(this.env, this.region, 'standard');
-      const stub = this.env.GAME_ROOMS.get(mmId);
-      const res = await stub.fetch(`https://internal/mm-find?region=${encodeURIComponent(this.region)}&mode=standard&count=${count}`);
-      const data = await res.json();
       this.broadcast({
-        type: 'party_queue_match',
-        region: this.region,
-        room: data.room,
-        team: data.team
-      });
-    } catch {
-      const fallback = makeCode('PUB');
-      this.broadcast({
-        type: 'party_queue_match',
-        region: this.region,
-        room: fallback,
-        team: 'blue'
-      });
-    }
-  }
+        type: 'join',
+        player: this.serializePlayer(client),
+        hostId: this.hostId
+      }, id);
 
-  async reportToMatchmaker() {
-    if (this.mode !== 'standard' && this.mode !== 'dogfight') return;
-    try {
-      let blueCount = 0;
-      let redCount = 0;
-      for (const p of this.players.values()) {
-        if (p.team === 'blue') blueCount++;
-        else redCount++;
-      }
-      const mmId = mmRoomId(this.env, this.region, this.mode);
-      const stub = this.env.GAME_ROOMS.get(mmId);
-      await stub.fetch('https://internal/mm-update', {
-        method: 'POST',
-        body: JSON.stringify({
-          room: this.roomCode,
-          mode: this.mode,
-          count: this.players.size,
-          maxPlayers: this.mode === 'dogfight' ? 2 : 12,
-          blueCount,
-          redCount,
-          phase: this.phase
-        })
-      });
-    } catch {}
-  }
-
-  handleMatchFind(url) {
-    const mode = url.searchParams.get('mode') === 'dogfight' ? 'dogfight' : 'standard';
-    const count = Math.max(1, Math.min(12, Number(url.searchParams.get('count')) || 1));
-    const maxCap = mode === 'dogfight' ? 2 : 12;
-    const now = Date.now();
-
-    // Evict stale entries older than 12 minutes
-    for (const [k, v] of this.registry.entries()) {
-      if (now - v.updatedAt > 720_000 || v.count <= 0) this.registry.delete(k);
-    }
-
-    // Prefer the fullest non-full room that fits the requested party/player count
-    let best = null;
-    for (const info of this.registry.values()) {
-      if (info.mode !== mode) continue;
-      const free = (info.maxPlayers || maxCap) - info.count;
-      if (free >= count && (!best || info.count > best.count)) {
-        best = info;
-      }
-    }
-
-    if (best) {
-      const team = best.blueCount <= best.redCount ? 'blue' : 'red';
-      // Optimistically update count so rapid parallel queues don't overflow
-      best.count += count;
-      if (team === 'blue') best.blueCount += count;
-      else best.redCount += count;
-      best.updatedAt = now;
-      return Response.json({ room: best.room, team, existing: true });
-    }
-
-    const freshRoom = makeCode(mode === 'dogfight' ? 'DUEL' : 'PUB');
-    this.registry.set(freshRoom, {
-      room: freshRoom,
-      mode,
-      count,
-      maxPlayers: maxCap,
-      blueCount: count,
-      redCount: 0,
-      phase: mode === 'dogfight' ? 'waiting' : 'playing',
-      updatedAt: now
-    });
-    return Response.json({ room: freshRoom, team: 'blue', existing: false });
-  }
-
-  async handleMatchUpdate(request) {
-    try {
-      const data = await request.json();
-      if (!data?.room) return Response.json({ ok: false });
-      if (data.count <= 0) {
-        this.registry.delete(data.room);
-      } else {
-        this.registry.set(data.room, {
-          room: data.room,
-          mode: data.mode,
-          count: Number(data.count) || 0,
-          maxPlayers: Number(data.maxPlayers) || 12,
-          blueCount: Number(data.blueCount) || 0,
-          redCount: Number(data.redCount) || 0,
-          phase: data.phase || 'playing',
-          updatedAt: Date.now()
+      if (this.phase === 'playing') {
+        this.send(serverWs, {
+          type: 'party_match_start',
+          partyConfig: this.partyConfig,
+          players: this.serializePlayers(),
+          roundEndsAt: this.roundEndsAt
         });
       }
-    } catch {}
-    return Response.json({ ok: true });
+    } else {
+      if (this.mode === 'public' && this.phase !== 'playing' && this.phase !== 'results') {
+        this.phase = 'playing';
+        this.scores = { blue: 0, red: 0 };
+        this.roundEndsAt = Date.now() + 300_000;
+        this.scheduleRoundEnd();
+      }
+
+      this.send(serverWs, {
+        type: 'welcome',
+        kind: 'online',
+        id,
+        region: this.region,
+        roomCode: this.roomCode,
+        mode: this.mode,
+        team: client.team,
+        queueIndex: client.queueIndex,
+        roundEndsAt: this.roundEndsAt,
+        scores: this.scores,
+        phase: this.phase,
+        players: this.serializePlayers()
+      });
+
+      this.broadcast({
+        type: 'join',
+        player: this.serializePlayer(client),
+        hostId: this.hostId
+      }, id);
+
+      if (this.mode === 'dogfight' && this.clients.size === 2 && this.phase === 'waiting') {
+        this.resetRound();
+      }
+
+      this.reportRoom();
+    }
+
+    return new Response(null, { status: 101, webSocket: clientWs });
   }
 
-  broadcastPartyState() {
-    this.broadcast({
-      type: 'party_state',
-      room: this.roomCode,
-      region: this.region,
-      hostId: this.hostId,
-      phase: this.phase,
-      partyConfig: this.partyConfig,
-      players: this.serializePlayers()
-    });
-  }
-
-  publicPlayer(p) {
-    return {
-      id: p.id,
-      name: p.name,
-      team: p.team,
-      aircraft: p.aircraft,
-      kills: p.kills || 0,
-      deaths: p.deaths || 0,
-      hp: p.hp,
-      alive: p.alive,
-      shield: p.shield,
-      p: p.p,
-      q: p.q
+  serializePlayer(c) {
+    const out = {
+      id: c.id,
+      name: c.name,
+      team: c.team,
+      aircraft: c.aircraft,
+      kills: c.kills,
+      deaths: c.deaths,
+      alive: c.alive,
+      queueIndex: c.queueIndex
     };
+    if (typeof c.hp === 'number') out.hp = c.hp;
+    if (c.p) out.p = c.p;
+    if (c.q) out.q = c.q;
+    return out;
   }
 
   serializePlayers() {
-    return Array.from(this.players.values()).map(p => this.publicPlayer(p));
+    return [...this.clients.values()].map(c => this.serializePlayer(c));
   }
 
-  broadcast(data, excludeId = null) {
-    const raw = JSON.stringify(data);
-    for (const [id, p] of this.players.entries()) {
-      if (id === excludeId) continue;
-      try { p.ws.send(raw); } catch {}
+  send(ws, obj) {
+    try { ws.send(JSON.stringify(obj)); } catch {}
+  }
+
+  broadcast(obj, excludeId = null) {
+    const raw = JSON.stringify(obj);
+    for (const c of this.clients.values()) {
+      if (excludeId && c.id === excludeId) continue;
+      try { c.ws.send(raw); } catch {}
     }
+  }
+
+  handleMessage(client, raw) {
+    let msg;
+    try {
+      msg = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw));
+    } catch {
+      return;
+    }
+
+    switch (msg.type) {
+      case 'state': {
+        if (Array.isArray(msg.p) && msg.p.length === 3) client.p = msg.p;
+        if (Array.isArray(msg.q) && msg.q.length === 4) client.q = msg.q;
+        if (typeof msg.hp === 'number') client.hp = msg.hp;
+        if (typeof msg.alive === 'boolean') client.alive = msg.alive;
+
+        this.broadcast({
+          type: 'state',
+          id: client.id,
+          name: client.name,
+          team: client.team,
+          aircraft: client.aircraft,
+          kills: client.kills,
+          deaths: client.deaths,
+          p: client.p,
+          q: client.q,
+          hp: client.hp,
+          alive: client.alive
+        }, client.id);
+        break;
+      }
+
+      case 'hit': {
+        if (this.phase !== 'playing') return;
+        const target = this.clients.get(msg.targetId);
+        if (!target || target.team === client.team) return;
+        const dmg = Math.max(0, Math.min(200, Number(msg.dmg) || 0));
+        this.send(target.ws, {
+          type: 'hit',
+          dmg,
+          attackerId: client.id,
+          attackerName: client.name
+        });
+        break;
+      }
+
+      case 'died': {
+        if (this.phase !== 'playing') return;
+        client.deaths++;
+        client.alive = false;
+
+        const killer = msg.killerId ? this.clients.get(msg.killerId) : null;
+        if (killer && killer.id !== client.id) {
+          killer.kills++;
+          this.scores[killer.team] = (this.scores[killer.team] || 0) + 1;
+          this.broadcast({
+            type: 'kill',
+            killer: killer.name,
+            victim: client.name,
+            scores: this.scores,
+            players: this.serializePlayers()
+          });
+        } else {
+          const opp = client.team === 'blue' ? 'red' : 'blue';
+          this.scores[opp] = (this.scores[opp] || 0) + 1;
+          this.broadcast({
+            type: 'kill',
+            killer: String(msg.killerName || 'Terrain Crash').slice(0, 24),
+            victim: client.name,
+            scores: this.scores,
+            players: this.serializePlayers()
+          });
+        }
+        this.checkWinCondition();
+        break;
+      }
+
+      case 'kill': {
+        // AI kill reported by a pilot in a party match with bots enabled
+        if (this.phase !== 'playing') return;
+        client.kills++;
+        this.scores[client.team] = (this.scores[client.team] || 0) + 1;
+        this.broadcast({
+          type: 'kill',
+          killer: client.name,
+          victim: String(msg.victim || 'Enemy AI').slice(0, 24),
+          scores: this.scores,
+          players: this.serializePlayers()
+        });
+        this.checkWinCondition();
+        break;
+      }
+
+      case 'sync_time': {
+        if (this.phase === 'playing' && this.roundEndsAt > 0 && Date.now() >= this.roundEndsAt) {
+          this.endRound();
+        }
+        break;
+      }
+
+      // ---- PARTY HOST CONTROLS ----
+      case 'party_update': {
+        if (this.kind !== 'party') return;
+        if (client.id !== this.hostId) {
+          this.send(client.ws, { type: 'party_error', error: 'Only the host can change match settings.' });
+          return;
+        }
+        const mode = VALID_PARTY_MODES.includes(msg.mode) ? msg.mode : this.partyConfig.mode;
+        const map = typeof msg.map === 'string' && msg.map.trim() ? msg.map.trim().slice(0, 24) : this.partyConfig.map;
+        const aiEnabled = Boolean(msg.aiEnabled);
+        const aiDiff = VALID_DIFFS.includes(msg.aiDiff) ? msg.aiDiff : this.partyConfig.aiDiff;
+        this.partyConfig = { mode, map, aiEnabled, aiDiff };
+        this.broadcast({
+          type: 'party_state',
+          hostId: this.hostId,
+          partyConfig: this.partyConfig,
+          players: this.serializePlayers()
+        });
+        break;
+      }
+
+      case 'party_set_team': {
+        if (this.kind !== 'party') return;
+        if (client.id !== this.hostId) {
+          this.send(client.ws, { type: 'party_error', error: 'Only the host can switch teams.' });
+          return;
+        }
+        const target = this.clients.get(msg.targetId);
+        if (!target) return;
+        target.team = msg.team === 'red' ? 'red' : 'blue';
+        this.broadcast({
+          type: 'party_state',
+          hostId: this.hostId,
+          partyConfig: this.partyConfig,
+          players: this.serializePlayers()
+        });
+        break;
+      }
+
+      case 'party_start': {
+        if (this.kind !== 'party') return;
+        if (client.id !== this.hostId) {
+          this.send(client.ws, { type: 'party_error', error: 'Only the host can start the match.' });
+          return;
+        }
+        this.clearTimers();
+        this.scores = { blue: 0, red: 0 };
+        this.phase = 'playing';
+
+        let qi = 0;
+        for (const c of this.clients.values()) {
+          c.kills = 0;
+          c.deaths = 0;
+          c.alive = true;
+          c.hp = undefined;
+          c.queueIndex = qi++;
+        }
+
+        const m = this.partyConfig.mode;
+        if (m === 'dogfight' || m === 'air_superiority') {
+          this.roundEndsAt = Date.now() + 300_000;
+          this.scheduleRoundEnd();
+        } else if (m === 'escort') {
+          this.roundEndsAt = Date.now() + 180_000;
+          this.scheduleRoundEnd();
+        } else {
+          this.roundEndsAt = 0;
+        }
+
+        this.broadcast({
+          type: 'party_match_start',
+          partyConfig: this.partyConfig,
+          players: this.serializePlayers(),
+          roundEndsAt: this.roundEndsAt
+        });
+        break;
+      }
+
+      case 'party_return_lobby': {
+        if (this.kind !== 'party') return;
+        if (client.id !== this.hostId) {
+          this.send(client.ws, { type: 'party_error', error: 'Only the host can return to the lobby.' });
+          return;
+        }
+        this.returnPartyToLobby();
+        break;
+      }
+
+      case 'party_queue_online': {
+        if (this.kind !== 'party') return;
+        if (client.id !== this.hostId) {
+          this.send(client.ws, { type: 'party_error', error: 'Only the host can queue the squad online.' });
+          return;
+        }
+        this.clearTimers();
+        this.broadcast({
+          type: 'party_transfer',
+          region: String(msg.region || 'NA').toUpperCase(),
+          roomCode: String(msg.roomCode || 'PUB-1').toUpperCase(),
+          team: msg.team === 'red' ? 'red' : 'blue',
+          onlineMode: msg.onlineMode === 'dogfight' ? 'dogfight' : 'public'
+        });
+        break;
+      }
+    }
+  }
+
+  handleLeave(client) {
+    if (!this.clients.has(client.id)) return;
+    this.clients.delete(client.id);
+
+    if (this.kind === 'party' && this.hostId === client.id) {
+      const next = this.clients.values().next().value;
+      this.hostId = next ? next.id : null;
+    }
+
+    this.broadcast({
+      type: 'leave',
+      id: client.id,
+      hostId: this.hostId
+    });
+
+    if (this.clients.size === 0) {
+      this.clearTimers();
+      this.phase = this.kind === 'party' ? 'lobby' : (this.mode === 'dogfight' ? 'waiting' : 'playing');
+    } else if (this.kind === 'online' && this.mode === 'dogfight' && this.clients.size === 1) {
+      this.clearTimers();
+      this.phase = 'waiting';
+      this.roundEndsAt = 0;
+      this.broadcast({ type: 'waiting_opponent' });
+    }
+
+    if (this.kind === 'online') this.reportRoom();
+  }
+
+  checkWinCondition() {
+    const activeMode = this.kind === 'party' ? this.partyConfig.mode : this.mode;
+    if (activeMode === 'dogfight' && (this.scores.blue >= 3 || this.scores.red >= 3)) {
+      this.endRound();
+    } else if (activeMode === 'air_superiority' && (this.scores.blue >= 15 || this.scores.red >= 15)) {
+      this.endRound();
+    }
+  }
+
+  scheduleRoundEnd() {
+    if (this.roundTimer) { clearTimeout(this.roundTimer); this.roundTimer = null; }
+    if (!this.roundEndsAt) return;
+    const ms = Math.max(500, this.roundEndsAt - Date.now());
+    this.roundTimer = setTimeout(() => {
+      if (this.phase === 'playing') this.endRound();
+    }, ms);
+  }
+
+  endRound() {
+    if (this.phase === 'results') return;
+    this.clearTimers();
+    this.phase = 'results';
+    this.resultsEndsAt = Date.now() + 8000;
+
+    let winner = 'DRAW';
+    if (this.kind === 'party' && this.partyConfig.mode === 'escort' && this.scores.blue >= this.scores.red) {
+      winner = 'ESCORT SUCCESSFUL';
+    } else if (this.scores.blue > this.scores.red) {
+      winner = 'BLUE TEAM WINS';
+    } else if (this.scores.red > this.scores.blue) {
+      winner = 'RED TEAM WINS';
+    }
+
+    const leaderboard = this.serializePlayers().sort((a, b) => (b.kills - a.kills) || (a.deaths - b.deaths));
+
+    this.broadcast({
+      type: 'round_over',
+      winner,
+      scores: this.scores,
+      leaderboard,
+      resultsEndsAt: this.resultsEndsAt
+    });
+
+    this.resultsTimer = setTimeout(() => {
+      if (this.kind === 'party') this.returnPartyToLobby();
+      else this.resetRound();
+    }, 8000);
+  }
+
+  resetRound() {
+    this.clearTimers();
+    this.phase = 'playing';
+    this.scores = { blue: 0, red: 0 };
+
+    let qi = 0;
+    for (const c of this.clients.values()) {
+      c.kills = 0;
+      c.deaths = 0;
+      c.alive = true;
+      c.hp = undefined;
+      c.queueIndex = qi++;
+    }
+
+    this.roundEndsAt = Date.now() + 300_000;
+    this.broadcast({
+      type: 'round_reset',
+      players: this.serializePlayers(),
+      roundEndsAt: this.roundEndsAt
+    });
+    this.scheduleRoundEnd();
+  }
+
+  returnPartyToLobby() {
+    this.clearTimers();
+    this.phase = 'lobby';
+    this.scores = { blue: 0, red: 0 };
+    this.roundEndsAt = 0;
+    this.resultsEndsAt = 0;
+
+    for (const c of this.clients.values()) {
+      c.kills = 0;
+      c.deaths = 0;
+      c.alive = true;
+      c.hp = undefined;
+    }
+
+    this.broadcast({
+      type: 'party_return_lobby',
+      hostId: this.hostId,
+      partyConfig: this.partyConfig,
+      players: this.serializePlayers()
+    });
+  }
+
+  reportRoom() {
+    try {
+      const ns = getRoomNamespace(this.env);
+      if (!ns) return;
+      const mmId = ns.idFromName('__MATCHMAKER__');
+      const mmStub = ns.get(mmId);
+      const blue = [...this.clients.values()].filter(c => c.team === 'blue').length;
+      const red = [...this.clients.values()].filter(c => c.team === 'red').length;
+      mmStub.fetch('https://internal/register', {
+        method: 'POST',
+        body: JSON.stringify({
+          region: this.region,
+          mode: this.mode,
+          roomCode: this.roomCode,
+          count: this.clients.size,
+          blue,
+          red,
+          maxPlayers: this.mode === 'dogfight' ? 2 : 12
+        })
+      }).catch(() => {});
+    } catch {}
   }
 }
