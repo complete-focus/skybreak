@@ -23,9 +23,20 @@ const showPanel = (id) => {
   if (id) $(id).classList.remove('hidden');
 };
 
+const clearMissileAlertUI = () => {
+  $('missile-alert').classList.add('hidden');
+  $('missile-vignette').classList.add('hidden');
+  const flrBtn = document.querySelector('.mbtn[data-key="KeyX"]');
+  if (flrBtn) {
+    flrBtn.classList.remove('flare-ready');
+    flrBtn.classList.add('flare-standby');
+  }
+};
+
 const showMenu = () => {
   network.disconnect();
   engine.stopGame();
+  clearMissileAlertUI();
   showPanel(null);
   $('hud').classList.add('hidden');
   $('mobile-controls').classList.add('hidden');
@@ -37,6 +48,10 @@ const showMenu = () => {
 const updateBanner = () => {
   const ac = AIRCRAFT.find(a => a.id === selectedAircraftId) || AIRCRAFT[0];
   $('selected-jet-banner').innerHTML = `Selected Jet: <b>${ac.name}</b> — ${ac.role}`;
+  $('menu-spd').textContent = ac.maxSpeed;
+  $('menu-trn').textContent = ac.turn;
+  $('menu-hp').textContent = ac.hp;
+  $('menu-msl').textContent = ac.missiles;
 };
 updateBanner();
 
@@ -45,7 +60,11 @@ $('set-touch').checked = showTouch;
 $('set-touch').onchange = (e) => { showTouch = e.target.checked; };
 document.querySelectorAll('.mbtn').forEach(btn => {
   const code = btn.dataset.key;
-  const down = (e) => { e.preventDefault(); engine.keys[code] = true; if (code === 'KeyX') engine.deployFlares(); };
+  const down = (e) => {
+    e.preventDefault();
+    engine.keys[code] = true;
+    if (code === 'KeyX') engine.deployFlares();
+  };
   const up = (e) => { e.preventDefault(); engine.keys[code] = false; };
   btn.addEventListener('touchstart', down, { passive: false });
   btn.addEventListener('touchend', up, { passive: false });
@@ -129,6 +148,25 @@ engine.onHudUpdate = (s) => {
   $('hud-blue').textContent = s.scores.blue;
   $('hud-red').textContent = s.scores.red;
   $('hud-wave').textContent = s.wave;
+
+  // Incoming missile warning & smart flare button highlight
+  const alertEl = $('missile-alert');
+  const vigEl = $('missile-vignette');
+  const flrBtn = document.querySelector('.mbtn[data-key="KeyX"]');
+  if (s.incomingMissile) {
+    alertEl.classList.remove('hidden');
+    vigEl.classList.remove('hidden');
+    const flareHint = s.canFlare ? 'PRESS X (FLARES)' : (s.flares > 0 ? 'FLARES RECHARGING' : 'NO FLARES — EVADE!');
+    alertEl.textContent = `⚠ MISSILE INCOMING — ${s.incomingDist}m · ${flareHint}`;
+  } else {
+    alertEl.classList.add('hidden');
+    vigEl.classList.add('hidden');
+  }
+  if (flrBtn) {
+    flrBtn.classList.toggle('flare-ready', Boolean(s.canFlare));
+    flrBtn.classList.toggle('flare-standby', !s.canFlare);
+  }
+
   const st = $('hud-status-banner');
   if (s.status) { st.classList.remove('hidden'); st.textContent = s.status; } else st.classList.add('hidden');
   const m = Math.floor(s.time / 60), sec = Math.floor(s.time % 60);
@@ -146,6 +184,7 @@ engine.onMatchEnd = () => finishMatch();
 function finishMatch() {
   network.disconnect();
   engine.stopGame();
+  clearMissileAlertUI();
   $('hud').classList.add('hidden');
   $('mobile-controls').classList.add('hidden');
   const won = engine.scores.blue >= engine.scores.red;
@@ -157,6 +196,7 @@ $('btn-pause').onclick = () => showMenu();
 $('btn-res-menu').onclick = () => showMenu();
 
 const enterMatchUI = () => {
+  clearMissileAlertUI();
   showPanel(null);
   $('main-menu').classList.add('hidden');
   $('game-canvas').classList.remove('hidden');
@@ -167,7 +207,7 @@ const enterMatchUI = () => {
 $('btn-sp-launch').onclick = () => {
   const ac = AIRCRAFT.find(a => a.id === selectedAircraftId) || AIRCRAFT[0];
   enterMatchUI();
-  $('hud-objective').textContent = `${$('sp-mode').value.replace('_', ' ').toUpperCase()} — Green Rings Resupply`;
+  $('hud-objective').textContent = `${$('sp-mode').value.replace('_', ' ').toUpperCase()} — Outer Green Rings Resupply`;
   engine.startMatch({
     aircraftSpec: ac, livery: selectedLivery, mapKey: $('sp-map').value,
     spMode: $('sp-mode').value, difficulty: $('sp-diff').value,
