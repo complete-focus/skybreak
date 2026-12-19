@@ -17,7 +17,7 @@ export class GameEngine {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.5, 11000);
+    this.camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.5, 14000);
     this.combat = new CombatSystem(this.scene, audio);
 
     this.mode = 'menu';
@@ -39,6 +39,7 @@ export class GameEngine {
     this.flareCooldown = 0;
     this.netSendTimer = 0;
     this.smokeTimer = 0;
+    this.shake = 0;
     this.lastLockBeep = 0;
     this.lockedTarget = null;
     this.lastTime = performance.now();
@@ -47,12 +48,12 @@ export class GameEngine {
     window.addEventListener('keydown', (e) => {
       this.keys[e.code] = true;
       if (e.code === 'KeyC') this.cameraMode = (this.cameraMode + 1) % 2;
-      if (e.code === 'KeyG' && this.physics && this.player && !this.player.autoTakeoff) {
+      if (e.code === 'KeyG' && this.physics && this.player && this.player.alive && !this.player.autoTakeoff) {
         this.physics.gearDown = !this.physics.gearDown;
         const g = this.player.mesh.getObjectByName('gear');
         if (g) g.visible = this.physics.gearDown;
       }
-      if (e.code === 'KeyX' && this.mode === 'playing') this.deployFlares();
+      if (e.code === 'KeyX' && this.mode === 'playing' && this.player?.alive) this.deployFlares();
     });
     window.addEventListener('keyup', (e) => { this.keys[e.code] = false; });
 
@@ -67,7 +68,6 @@ export class GameEngine {
     for (let i = 0; i < 6; i++) {
       this.combat.spawnSmoke(this.player.mesh.position.clone().add(new THREE.Vector3((Math.random() - 0.5) * 14, -2, (Math.random() - 0.5) * 14)), 1.2, 0xfef08a);
     }
-    // Break incoming missile locks targeting player
     for (const m of this.combat.missiles) {
       if (m.target === this.player) m.target = null;
     }
@@ -80,22 +80,24 @@ export class GameEngine {
     this.clearScene();
     this.player = null;
     this.lockedTarget = null;
+    const markers = document.getElementById('plane-markers');
+    if (markers) markers.innerHTML = '';
   }
 
   attachHealthBar(mesh) {
     const group = new THREE.Group();
     const bg = new THREE.Mesh(
-      new THREE.PlaneGeometry(10, 1.3),
+      new THREE.PlaneGeometry(11, 1.4),
       new THREE.MeshBasicMaterial({ color: 0x0f172a, side: THREE.DoubleSide })
     );
     const fill = new THREE.Mesh(
-      new THREE.PlaneGeometry(9.4, 0.85),
+      new THREE.PlaneGeometry(10.2, 0.9),
       new THREE.MeshBasicMaterial({ color: 0x22c55e, side: THREE.DoubleSide })
     );
     fill.position.z = 0.05;
     fill.name = 'hpFill';
     group.add(bg, fill);
-    group.position.set(0, 6.2, 0);
+    group.position.set(0, 6.8, 0);
     group.name = 'hpBar';
     mesh.add(group);
   }
@@ -109,7 +111,7 @@ export class GameEngine {
     const maxHp = entity.maxHp || entity.spec?.hp || 100;
     const pct = Math.max(0.01, Math.min(1, entity.hp / maxHp));
     fill.scale.x = pct;
-    fill.position.x = -(1 - pct) * 4.7;
+    fill.position.x = -(1 - pct) * 5.1;
     fill.material.color.setHex(pct > 0.55 ? 0x22c55e : pct > 0.28 ? 0xfacc15 : 0xef4444);
   }
 
@@ -151,12 +153,13 @@ export class GameEngine {
     const m = MAPS[mapKey] || MAPS.mountain;
 
     this.scene.background = new THREE.Color(m.sky);
-    this.scene.fog = new THREE.FogExp2(m.fog, 0.00011);
+    // Very light fog so other planes stay crystal clear across the valley
+    this.scene.fog = new THREE.FogExp2(m.fog, 0.000055);
 
-    const sun = new THREE.DirectionalLight(0xfffbeb, 2.1);
+    const sun = new THREE.DirectionalLight(0xfffbeb, 2.2);
     sun.position.set(1000, 1800, 700);
     this.scene.add(sun);
-    this.scene.add(new THREE.HemisphereLight(0xe0f2fe, 0x4d7c0f, 1.05));
+    this.scene.add(new THREE.HemisphereLight(0xe0f2fe, 0x4d7c0f, 1.08));
 
     const sunDisc = new THREE.Mesh(
       new THREE.SphereGeometry(140, 16, 16),
@@ -184,7 +187,7 @@ export class GameEngine {
     geo.computeVertexNormals();
     this.scene.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 })));
 
-    // Central Runway with white stripes
+    // Runway
     const runway = new THREE.Mesh(new THREE.BoxGeometry(46, 2, 680), new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.85 }));
     runway.position.set(0, 21, 0);
     this.scene.add(runway);
@@ -195,7 +198,7 @@ export class GameEngine {
       this.scene.add(st);
     }
 
-    // Hangars & Tower
+    // Buildings & Tower
     const bMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.7 });
     const roofMat = new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.5 });
     for (let i = 0; i < 6; i++) {
@@ -237,7 +240,7 @@ export class GameEngine {
       this.scene.add(cloud);
     }
 
-    // Green Resupply Rings
+    // Resupply Rings
     const ringGeo = new THREE.TorusGeometry(44, 3.4, 10, 28);
     const ringMat = new THREE.MeshBasicMaterial({ color: 0x22c55e });
     [[0, 260, -680], [0, 260, 680], [880, 310, 0], [-880, 310, 0]].forEach(([x, y, z]) => {
@@ -251,6 +254,7 @@ export class GameEngine {
   respawnOnRunway(entity, queueOffset = 0) {
     entity.hp = entity.maxHp;
     entity.alive = true;
+    entity.mesh.visible = true;
     entity.ammo = entity.maxAmmo;
     entity.missiles = entity.maxMissiles;
     entity.flares = 4;
@@ -258,7 +262,7 @@ export class GameEngine {
     entity.mesh.rotation.set(0, 0, 0);
     entity.autoTakeoff = true;
     entity.takeoffTimer = 0;
-    entity.invincibleTimer = 5.0; // 5 seconds invincibility after takeoff starts
+    entity.invincibleTimer = 5.0;
 
     if (entity.id === 'player' && this.physics) {
       this.physics.gearDown = true;
@@ -320,8 +324,9 @@ export class GameEngine {
     const spec = AIRCRAFT[idx % AIRCRAFT.length];
     const mesh = buildFighterJet(spec, team === 'red' ? 'crimson' : 'steel');
     this.attachHealthBar(mesh);
-    mesh.position.set(0, 26, -240 - (idx % 4) * 38);
-    mesh.rotation.set(0, Math.PI, 0);
+    // Spawn closer so you immediately spot them ahead of the runway
+    mesh.position.set((Math.random() - 0.5) * 900, 240 + Math.random() * 140, -650 - Math.random() * 450);
+    mesh.rotation.set(0, 0, 0);
     this.scene.add(mesh);
     this.entities.push({
       id: `ai_${team}_${Date.now()}_${idx}`,
@@ -354,12 +359,38 @@ export class GameEngine {
     }
   }
 
-  // Screen-box missile lock-on detector
+  // Always show crisp 2D markers for every alive jet on screen (and clamped to edges)
+  renderPlaneMarkers() {
+    const container = document.getElementById('plane-markers');
+    if (!container || !this.player) return;
+    const w = window.innerWidth, h = window.innerHeight;
+    let html = '';
+
+    for (const e of this.entities) {
+      if (!e.alive) continue;
+      const dist = Math.round(this.player.mesh.position.distanceTo(e.mesh.position));
+      const proj = e.mesh.position.clone().project(this.camera);
+      let sx = (proj.x * 0.5 + 0.5) * w;
+      let sy = (-proj.y * 0.5 + 0.5) * h;
+
+      if (proj.z >= 1) {
+        sx = w - sx;
+        sy = h - 40;
+      }
+      sx = Math.max(26, Math.min(w - 26, sx));
+      sy = Math.max(58, Math.min(h - 58, sy));
+
+      const ally = e.team === this.player.team ? 'ally' : '';
+      html += `<div class="plane-marker ${ally}" style="left:${sx}px;top:${sy}px"><div class="diamond"></div><span>${e.name} ${dist}m</span></div>`;
+    }
+    container.innerHTML = html;
+  }
+
   updateLockOn() {
     this.lockedTarget = null;
     const maxRange = 1400;
     const w = window.innerWidth, h = window.innerHeight;
-    const boxHalf = 110; // matches .reticle-box (220x220)
+    const boxHalf = 110;
     let bestScreenTarget = null;
     let bestDist = Infinity;
 
@@ -367,7 +398,7 @@ export class GameEngine {
       if (!e.alive || e.team === this.player.team) continue;
       const dist = this.player.mesh.position.distanceTo(e.mesh.position);
       const proj = e.mesh.position.clone().project(this.camera);
-      if (proj.z >= 1) continue; // behind camera
+      if (proj.z >= 1) continue;
       const sx = (proj.x * 0.5 + 0.5) * w;
       const sy = (-proj.y * 0.5 + 0.5) * h;
       const inBox = Math.abs(sx - w / 2) <= boxHalf && Math.abs(sy - h / 2) <= boxHalf;
@@ -405,23 +436,22 @@ export class GameEngine {
 
   updatePlay(dt) {
     this.matchTime = Math.max(0, this.matchTime - dt);
-    if (this.matchTime === 0) {
-      if (!this.isMultiplayer) {
-        this.onMatchEnd?.();
-        this.mode = 'menu';
-        this.audio.stopAll();
-        return;
-      }
+    if (this.matchTime === 0 && !this.isMultiplayer) {
+      this.onMatchEnd?.();
+      this.mode = 'menu';
+      this.audio.stopAll();
+      return;
     }
 
     this.flareCooldown = Math.max(0, this.flareCooldown - dt);
+    this.shake = Math.max(0, this.shake - dt * 4);
     if (this.player.invincibleTimer > 0) this.player.invincibleTimer = Math.max(0, this.player.invincibleTimer - dt);
 
     // Resupply rings
     for (const r of this.resupplyRings) {
       r.mesh.rotation.y += dt * 1.4;
       r.cooldown = Math.max(0, r.cooldown - dt);
-      if (r.cooldown === 0 && this.player.mesh.position.distanceTo(r.mesh.position) < 55) {
+      if (this.player.alive && r.cooldown === 0 && this.player.mesh.position.distanceTo(r.mesh.position) < 55) {
         this.player.hp = this.player.maxHp;
         this.player.ammo = this.player.maxAmmo;
         this.player.missiles = this.player.maxMissiles;
@@ -431,8 +461,10 @@ export class GameEngine {
       }
     }
 
-    // Automatic slow runway takeoff (locks controls until airborne)
-    if (this.player.autoTakeoff) {
+    // FIX: COMPLETELY FREEZE PLAYER CONTROLS & MOVEMENT WHEN DEAD/CRASHED
+    if (!this.player.alive) {
+      this.audio.updateEngine(0, false);
+    } else if (this.player.autoTakeoff) {
       this.player.takeoffTimer += dt;
       const spd = 28 + this.player.takeoffTimer * 42;
       this.physics.speed = spd;
@@ -461,36 +493,38 @@ export class GameEngine {
       this.physics.update(this.player.mesh, input, dt, this.arcade);
       this.audio.updateEngine(this.physics.throttle, true);
 
-      // REAL CRASHING on terrain collision
+      // REAL CRASHING — hides jet, freezes movement, triggers explosion & camera shake
       const groundY = this.getGroundHeight(this.player.mesh.position.x, this.player.mesh.position.z);
-      if (this.player.mesh.position.y <= groundY + 2 && this.player.invincibleTimer <= 0 && this.player.alive) {
+      if (this.player.mesh.position.y <= groundY + 2 && this.player.invincibleTimer <= 0) {
         this.player.alive = false;
-        this.combat.spawnExplosion(this.player.mesh.position, 2.8);
+        this.player.mesh.visible = false;
+        this.shake = 1.6;
+        this.combat.spawnExplosion(this.player.mesh.position, 3.0);
         this.deaths++;
         this.scores.red++;
         this.onKillFeed?.('CRASHED! Returning to runway...');
-        setTimeout(() => this.respawnOnRunway(this.player), 2000);
+        setTimeout(() => this.respawnOnRunway(this.player), 2200);
       }
     }
 
-    // Dynamic FOV boost feel
+    // Dynamic FOV + afterburner
     const targetFov = 66 + Math.max(0, this.physics.throttle - 0.5) * 20;
     this.camera.fov += (targetFov - this.camera.fov) * dt * 4;
     this.camera.updateProjectionMatrix();
-
     const ab = this.player.mesh.getObjectByName('afterburner');
     if (ab) ab.scale.set(1, 1, 0.55 + this.physics.throttle * 1.4);
 
-    // Update Lock-On Reticle
     this.updateLockOn();
+    this.renderPlaneMarkers();
 
-    // Weapons (allowed once airborne)
+    // Weapons (blocked when dead or taking off)
     this.fireCooldown = Math.max(0, this.fireCooldown - dt);
     this.missileCooldown = Math.max(0, this.missileCooldown - dt);
-    if (!this.player.autoTakeoff) {
+    if (this.player.alive && !this.player.autoTakeoff) {
       if (this.keys['Space'] && this.fireCooldown === 0 && this.player.ammo > 0) {
         this.player.ammo--;
         this.fireCooldown = 0.07;
+        this.shake = Math.max(this.shake, 0.18);
         this.combat.fireBullet(this.player.mesh.position, this.player.mesh.quaternion, 'player', this.player.team, 720, this.lockedTarget);
       }
       if (this.keys['KeyF'] && this.missileCooldown === 0 && this.player.missiles > 0) {
@@ -517,16 +551,18 @@ export class GameEngine {
     if (this.smokeTimer > 0.12) this.smokeTimer = 0;
 
     this.combat.update(dt, allTargets, (victim, dmg, ownerId) => {
-      if (victim.invincibleTimer > 0) return; // Spawn protection
+      if (victim.invincibleTimer > 0) return;
       victim.hp -= dmg;
       if (victim.hp <= 0 && victim.alive) {
         victim.alive = false;
-        this.combat.spawnExplosion(victim.mesh.position, 2.5);
+        victim.mesh.visible = false;
+        this.combat.spawnExplosion(victim.mesh.position, 2.6);
         if (victim.id === 'player') {
+          this.shake = 1.6;
           this.deaths++;
           this.scores.red++;
           this.onKillFeed?.('Shot down! Respawning on runway...');
-          setTimeout(() => this.respawnOnRunway(this.player), 2000);
+          setTimeout(() => this.respawnOnRunway(this.player), 2200);
         } else {
           if (ownerId === 'player') {
             this.kills++;
@@ -536,15 +572,13 @@ export class GameEngine {
             if (this.isMultiplayer) this.network?.sendEvent({ type: 'kill', victim: victim.name });
           } else {
             const attacker = this.entities.find(e => e.id === ownerId);
-            if (attacker) {
-              attacker.kills = (attacker.kills || 0) + 1;
-              this.scores[attacker.team]++;
-            }
+            if (attacker) { attacker.kills = (attacker.kills || 0) + 1; this.scores[attacker.team]++; }
           }
           if (victim.isAI && this.spMode !== 'survival') {
             setTimeout(() => {
               victim.hp = victim.maxHp;
               victim.alive = true;
+              victim.mesh.visible = true;
               victim.mesh.position.set(0, 26, -240);
               victim.mesh.rotation.set(0, Math.PI, 0);
             }, 2800);
@@ -562,13 +596,19 @@ export class GameEngine {
       }
     }
 
+    // Camera follow with explosion shake
+    const shakeVec = new THREE.Vector3(
+      (Math.random() - 0.5) * this.shake * 2,
+      (Math.random() - 0.5) * this.shake * 2,
+      0
+    );
     if (this.cameraMode === 0) {
       const offset = new THREE.Vector3(0, 5.5, 19).applyQuaternion(this.player.mesh.quaternion);
-      this.camera.position.lerp(this.player.mesh.position.clone().add(offset), Math.min(1, dt * 8));
+      this.camera.position.lerp(this.player.mesh.position.clone().add(offset).add(shakeVec), Math.min(1, dt * 8));
       this.camera.lookAt(this.player.mesh.position);
     } else {
       const offset = new THREE.Vector3(0, 1.35, -2.2).applyQuaternion(this.player.mesh.quaternion);
-      this.camera.position.copy(this.player.mesh.position).add(offset);
+      this.camera.position.copy(this.player.mesh.position).add(offset).add(shakeVec);
       this.camera.quaternion.copy(this.player.mesh.quaternion);
     }
 
@@ -598,7 +638,7 @@ export class GameEngine {
       time: this.matchTime,
       scores: this.scores,
       wave: this.spMode === 'survival' ? `WAVE ${this.wave}` : '',
-      status: this.player.autoTakeoff ? 'AUTO TAKEOFF...' : this.player.invincibleTimer > 0 ? `SHIELD: ${Math.ceil(this.player.invincibleTimer)}s` : '',
+      status: !this.player.alive ? 'CRASHED — RESPAWNING...' : this.player.autoTakeoff ? 'AUTO TAKEOFF...' : this.player.invincibleTimer > 0 ? `SHIELD: ${Math.ceil(this.player.invincibleTimer)}s` : '',
       leaderboard
     });
   }
