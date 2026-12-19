@@ -1,254 +1,423 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>SKYBREAK — 3D Aerial Combat</title>
-  <link rel="stylesheet" href="/src/style.css" />
+  <title>SKYBREAK — Air Combat</title>
+  <link rel="stylesheet" href="./src/style.css" />
 </head>
 <body>
   <canvas id="game-canvas" class="hidden"></canvas>
 
-  <!-- SLEEK ANIMATED MAIN MENU (SEPARATE FROM GAME) -->
+  <!-- MAIN MENU -->
   <div id="main-menu" class="menu-shell">
-    <div class="bg-grid"></div>
-    <div class="bg-radar"></div>
-    <div class="bg-jet jet-1">✈</div>
-    <div class="bg-jet jet-2">✈</div>
-    <div class="bg-jet jet-3">✈</div>
+    <div class="horizon-lines"></div>
 
-    <div class="menu-layout">
-      <div class="menu-left">
-        <div class="brand">
-          <div class="badge-row">
-            <span class="badge-pill">LIVE BUILD v6.1</span>
-            <span class="status-dot">●</span>
-            <span class="badge-text">SERVERS ONLINE</span>
-          </div>
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="sys-tag">SKYBREAK</span>
+        <span class="sep">|</span>
+        <span class="online-ind"><i></i>ONLINE READY</span>
+      </div>
+      <button id="btn-music-toggle" class="icon-btn" type="button">MUSIC: ON</button>
+    </header>
+
+    <main class="menu-grid">
+      <section class="menu-rail">
+        <div class="title-block">
           <h1>SKYBREAK</h1>
-          <p class="subtitle">TACTICAL 3D AERIAL COMBAT</p>
+          <p>TACTICAL AIR COMBAT</p>
         </div>
 
-        <div class="selected-jet" id="selected-jet-banner"></div>
+        <nav class="nav-list">
+          <button id="btn-play-sp" class="nav-item primary" type="button">
+            <span class="nav-label">Singleplayer</span>
+            <span class="nav-meta">6 Modes · AI</span>
+          </button>
+          <button id="btn-play-mp" class="nav-item" type="button">
+            <span class="nav-label">Online Match</span>
+            <span class="nav-meta">Public / 1v1</span>
+          </button>
+          <button id="btn-party" class="nav-item" type="button">
+            <span class="nav-label">Party Lobby</span>
+            <span class="nav-meta">Up to 12 Players</span>
+          </button>
+          <button id="btn-hangar" class="nav-item" type="button">
+            <span class="nav-label">Hangar</span>
+            <span class="nav-meta">Aircraft &amp; Livery</span>
+          </button>
+          <button id="btn-settings" class="nav-item" type="button">
+            <span class="nav-label">Settings</span>
+            <span class="nav-meta">Audio &amp; Controls</span>
+          </button>
+        </nav>
 
-        <div class="menu-buttons">
-          <button id="btn-play-sp" class="btn primary">
-            <span>Singleplayer</span><small>6 Modes · 6 Maps</small>
-          </button>
-          <button id="btn-play-mp" class="btn accent">
-            <span>Play Online</span><small>Regions · 12-Player Rooms</small>
-          </button>
-          <button id="btn-hangar" class="btn">
-            <span>Aircraft Hangar</span><small>All 10 Jets Unlocked</small>
-          </button>
-          <button id="btn-settings" class="btn">
-            <span>Settings</span><small>Graphics · Controls · Touch</small>
-          </button>
+        <div class="key-strip">
+          <span><b>W/S</b>Pitch</span>
+          <span><b>A/D</b>Roll</span>
+          <span><b>Q/E</b>Yaw</span>
+          <span><b>Shift/Ctrl</b>Throttle</span>
+          <span><b>Space</b>Cannon</span>
+          <span><b>F</b>Missile</span>
+          <span><b>X</b>Flares</span>
+          <span><b>C</b>Camera</span>
+          <span><b>G</b>Gear</span>
         </div>
+      </section>
 
-        <div class="controls-mini">
-          <b>W/S</b> Pitch · <b>A/D</b> Turn · <b>Shift/Ctrl</b> Speed · <b>Space</b> Cannon · <b>F</b> Lock Missile · <b>X</b> Flares · <b>C</b> Cam
+      <aside class="dossier">
+        <div class="dossier-head">
+          <span>ACTIVE AIRFRAME</span>
+          <span id="menu-role" class="role-tag">FIGHTER</span>
         </div>
-      </div>
-
-      <div class="menu-right">
-        <div class="showcase-card">
-          <div class="showcase-header">ACTIVE AIRFRAME</div>
-          <svg class="jet-svg" viewBox="0 0 240 160" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <path d="M120 12L132 54L212 96L212 112L134 94L130 128L162 146L162 156L120 144L78 156L78 146L110 128L106 94L28 112L28 96L108 54L120 12Z"
-                  fill="url(#jetGrad)" stroke="#38bdf8" stroke-width="2" />
-            <ellipse cx="120" cy="48" rx="7" ry="16" fill="#0ea5e9" fill-opacity="0.7" stroke="#bae6fd" stroke-width="1"/>
-            <defs>
-              <linearGradient id="jetGrad" x1="120" y1="12" x2="120" y2="156" gradientUnits="userSpaceOnUse">
-                <stop stop-color="#334155"/>
-                <stop offset="1" stop-color="#0f172a"/>
-              </linearGradient>
-            </defs>
+        <div id="menu-jet-name" class="dossier-name">—</div>
+        <div class="blueprint-frame">
+          <svg viewBox="0 0 360 160" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <line x1="0" y1="80" x2="360" y2="80" stroke="rgba(255,255,255,0.08)" stroke-dasharray="4 6" />
+            <line x1="180" y1="0" x2="180" y2="160" stroke="rgba(255,255,255,0.08)" stroke-dasharray="4 6" />
+            <polygon points="180,14 192,48 196,82 266,112 266,124 195,108 191,132 222,146 222,152 187,142 180,148 173,142 138,152 138,146 169,132 165,108 94,124 94,112 164,82 168,48" stroke="#f59e0b" stroke-width="1.6" fill="rgba(245,158,11,0.07)" />
+            <line x1="180" y1="36" x2="180" y2="148" stroke="rgba(245,158,11,0.45)" stroke-width="1" />
+            <ellipse cx="180" cy="54" rx="5" ry="13" stroke="rgba(238,242,246,0.65)" stroke-width="1.2" />
           </svg>
-          <div class="telemetry-strip">
-            <div><small>MAX SPD</small><b id="menu-spd">255</b></div>
-            <div><small>AGILITY</small><b id="menu-trn">1.85</b></div>
-            <div><small>ARMOR</small><b id="menu-hp">120</b></div>
-            <div><small>MISSILES</small><b id="menu-msl">6</b></div>
-          </div>
         </div>
-      </div>
-    </div>
+        <div class="stat-bars">
+          <div class="sbar"><span>SPEED</span><div class="track"><i id="bar-spd"></i></div><b id="menu-spd">0</b></div>
+          <div class="sbar"><span>TURN</span><div class="track"><i id="bar-trn"></i></div><b id="menu-trn">0</b></div>
+          <div class="sbar"><span>ARMOR</span><div class="track"><i id="bar-hp"></i></div><b id="menu-hp">0</b></div>
+          <div class="sbar"><span>MISSILES</span><div class="track"><i id="bar-msl"></i></div><b id="menu-msl">0</b></div>
+        </div>
+      </aside>
+    </main>
   </div>
 
-  <!-- SINGLEPLAYER -->
-  <div id="sp-panel" class="panel hidden">
-    <h2>Singleplayer Mission</h2>
-    <label>Mission Mode
+  <!-- SINGLEPLAYER PANEL -->
+  <section id="sp-panel" class="panel hidden">
+    <div class="panel-head">
+      <h2>Singleplayer</h2>
+      <span>OFFLINE</span>
+    </div>
+    <label>
+      Mode
       <select id="sp-mode">
-        <option value="dogfight">Dogfight (Fast Arena)</option>
-        <option value="air_superiority">Air Superiority (Teams)</option>
-        <option value="survival">Survival (Endless Waves)</option>
-        <option value="escort">Escort Friendly Jet</option>
-        <option value="patrol">Patrol &amp; Skirmish</option>
-        <option value="free_flight">Free Flight (Explore)</option>
+        <option value="dogfight">Dogfight (1v1)</option>
+        <option value="air_superiority">Air Superiority (3v3)</option>
+        <option value="survival">Survival (Waves)</option>
+        <option value="escort">Escort (Protect VIP-1)</option>
+        <option value="patrol">Patrol (Checkpoints)</option>
+        <option value="free_flight">Free Flight</option>
       </select>
     </label>
-    <label>Map Environment
-      <select id="sp-map">
-        <option value="mountain">Alpine Valleys</option>
-        <option value="desert">Sunlit Canyon</option>
-        <option value="archipelago">Tropical Islands</option>
-        <option value="ocean">Sunny Coastline</option>
-        <option value="volcano">Volcanic Caldera</option>
-        <option value="tundra">Snowy Tundra</option>
-      </select>
-    </label>
-    <label>AI Difficulty
-      <select id="sp-diff">
-        <option value="easy">Cadet (Easy)</option>
-        <option value="medium" selected>Veteran (Medium)</option>
-        <option value="hard">Ace (Hard)</option>
-      </select>
-    </label>
-    <div class="row">
-      <button id="btn-sp-launch" class="btn primary">Launch Mission</button>
-      <button class="btn close-panel">Back</button>
+    <p id="sp-mode-desc" class="hint">1v1 aerial duel against a single rival ace. First to 3 kills wins.</p>
+    <div class="two-col">
+      <label>
+        Map
+        <select id="sp-map">
+          <option value="mountain">Mountain Valley</option>
+        </select>
+      </label>
+      <label>
+        AI Difficulty
+        <select id="sp-diff">
+          <option value="easy">Easy</option>
+          <option value="medium" selected>Medium</option>
+          <option value="hard">Hard</option>
+        </select>
+      </label>
     </div>
-  </div>
+    <div class="row">
+      <button id="btn-sp-launch" class="btn primary" type="button">Launch</button>
+      <button class="btn close-panel" type="button">Back</button>
+    </div>
+  </section>
 
-  <!-- ONLINE MULTIPLAYER -->
-  <div id="mp-panel" class="panel hidden">
-    <h2>Online Multiplayer</h2>
-    <p class="hint">Pick your region for lower delay. Leave Room Code blank to drop into a random room with a shareable code (max 12 human players; local AI does not count toward the cap).</p>
-    <label>Callsign
+  <!-- ONLINE MULTIPLAYER PANEL -->
+  <section id="mp-panel" class="panel hidden">
+    <div class="panel-head">
+      <h2>Online Match</h2>
+      <span>MATCHMAKING</span>
+    </div>
+    <label>
+      Callsign
       <input id="mp-name" type="text" maxlength="16" placeholder="Pilot" />
     </label>
-    <label>Server Region
-      <select id="mp-region">
-        <option value="EU">Europe (EU-West)</option>
-        <option value="US-E">North America East</option>
-        <option value="US-W">North America West</option>
-        <option value="APAC">Asia-Pacific</option>
-      </select>
-    </label>
-    <label>Room Code (optional)
-      <input id="mp-room" type="text" maxlength="12" placeholder="AUTO (e.g. SKY-482)" />
-    </label>
-    <label>Team
-      <select id="mp-team">
-        <option value="blue">Blue Squadron</option>
-        <option value="red">Red Squadron</option>
-      </select>
-    </label>
-    <div id="mp-status" class="status-line">Ready to connect</div>
-    <div class="row">
-      <button id="btn-mp-join" class="btn primary">Join Online Room</button>
-      <button class="btn close-panel">Back</button>
+    <div class="two-col">
+      <label>
+        Mode
+        <select id="mp-mode">
+          <option value="public">Public Match</option>
+          <option value="dogfight">Dogfight 1v1</option>
+        </select>
+      </label>
+      <label>
+        Region
+        <select id="mp-region">
+          <option value="NA">NA</option>
+          <option value="EU">EU</option>
+          <option value="ASIA">ASIA</option>
+        </select>
+      </label>
     </div>
-  </div>
+    <div class="two-col">
+      <label id="mp-team-wrap">
+        Team
+        <select id="mp-team">
+          <option value="">Auto Balance</option>
+          <option value="blue">Blue</option>
+          <option value="red">Red</option>
+        </select>
+      </label>
+      <label>
+        Room Code (Optional)
+        <input id="mp-room" type="text" maxlength="12" placeholder="Auto" />
+      </label>
+    </div>
+    <div id="mp-status" class="status-line"></div>
+    <div class="row">
+      <button id="btn-mp-join" class="btn primary" type="button">Deploy</button>
+      <button class="btn close-panel" type="button">Back</button>
+    </div>
+  </section>
 
-  <!-- HANGAR -->
-  <div id="hangar-panel" class="panel side-panel hidden">
-    <h2>Aircraft Hangar</h2>
+  <!-- PARTY ENTRY PANEL -->
+  <section id="party-panel" class="panel hidden">
+    <div class="panel-head">
+      <h2>Party Lobby</h2>
+      <span>SQUAD</span>
+    </div>
+    <label>
+      Callsign
+      <input id="party-name" type="text" maxlength="16" placeholder="Pilot" />
+    </label>
+    <button id="btn-party-create" class="btn primary" type="button">Create New Party</button>
+    <div class="divider"></div>
+    <label>
+      Join Existing Party Code
+      <input id="party-code-input" type="text" maxlength="12" placeholder="PRT-123" />
+    </label>
+    <div id="party-entry-status" class="status-line"></div>
+    <div class="row">
+      <button id="btn-party-join" class="btn" type="button">Join Party</button>
+      <button class="btn close-panel" type="button">Back</button>
+    </div>
+  </section>
+
+  <!-- PARTY LOBBY PANEL -->
+  <section id="party-lobby-panel" class="panel wide-panel hidden">
+    <div class="panel-head">
+      <h2>Party Lobby</h2>
+      <span id="party-code-display" class="code-pill">PRT-000</span>
+    </div>
+    <div class="lobby-grid">
+      <div class="lobby-col">
+        <div class="col-title">
+          <span>MEMBERS</span>
+          <span id="party-host-tag" class="mini-tag">HOST CONTROLS</span>
+        </div>
+        <div id="party-members" class="member-list"></div>
+      </div>
+
+      <div class="lobby-col">
+        <div class="col-title"><span>MATCH SETTINGS</span></div>
+        <label>
+          Mode
+          <select id="party-mode">
+            <option value="dogfight">Dogfight</option>
+            <option value="air_superiority">Air Superiority</option>
+            <option value="survival">Survival</option>
+            <option value="escort">Escort</option>
+            <option value="patrol">Patrol</option>
+            <option value="free_flight">Free Flight</option>
+          </select>
+        </label>
+        <div class="two-col">
+          <label>
+            Map
+            <select id="party-map">
+              <option value="mountain">Mountain Valley</option>
+            </select>
+          </label>
+          <label>
+            AI Difficulty
+            <select id="party-ai-diff">
+              <option value="easy">Easy</option>
+              <option value="medium" selected>Medium</option>
+              <option value="hard">Hard</option>
+            </select>
+          </label>
+        </div>
+        <label class="inline-check">
+          <input id="party-ai-toggle" type="checkbox" />
+          <span>Enable AI Bots</span>
+        </label>
+        <div class="divider"></div>
+        <div class="two-col">
+          <label>
+            Online Queue Region
+            <select id="party-queue-region">
+              <option value="NA">NA</option>
+              <option value="EU">EU</option>
+              <option value="ASIA">ASIA</option>
+            </select>
+          </label>
+          <button id="btn-party-queue" class="btn" type="button">Queue Online</button>
+        </div>
+      </div>
+    </div>
+    <div id="party-lobby-status" class="status-line"></div>
+    <div class="row">
+      <button id="btn-party-start" class="btn primary" type="button">Start Private Match</button>
+      <button id="btn-party-leave" class="btn" type="button">Leave Party</button>
+    </div>
+  </section>
+
+  <!-- HANGAR PANEL -->
+  <section id="hangar-panel" class="panel side-panel hidden">
+    <div class="panel-head">
+      <h2>Hangar</h2>
+      <span>LOADOUT</span>
+    </div>
     <div id="aircraft-list" class="scroll-list"></div>
     <div id="aircraft-stats" class="stats-box"></div>
-    <label>Paint Scheme
+    <label>
+      Livery
       <select id="hangar-livery"></select>
     </label>
     <div class="row">
-      <button id="btn-select-aircraft" class="btn primary">Fly This Jet</button>
-      <button class="btn close-panel">Back</button>
+      <button id="btn-select-aircraft" class="btn primary" type="button">Confirm &amp; Back</button>
     </div>
-  </div>
+  </section>
 
-  <!-- SETTINGS -->
-  <div id="settings-panel" class="panel hidden">
-    <h2>Settings</h2>
-    <label>Graphics Quality
+  <!-- SETTINGS PANEL -->
+  <section id="settings-panel" class="panel hidden">
+    <div class="panel-head">
+      <h2>Settings</h2>
+      <span>SYSTEM</span>
+    </div>
+    <label>
+      Graphics Quality
       <select id="set-graphics">
         <option value="low">Low</option>
         <option value="medium" selected>Medium</option>
         <option value="high">High</option>
       </select>
     </label>
-    <label>Arcade Flight Assist
+    <label class="inline-check">
       <input id="set-arcade" type="checkbox" checked />
+      <span>Arcade Flight Assist (Auto-Yaw on Roll)</span>
     </label>
-    <label>Master Volume
-      <input id="set-vol" type="range" min="0" max="1" step="0.05" value="0.5" />
-    </label>
-    <label>Show Mobile Touch Controls
+    <label class="inline-check">
       <input id="set-touch" type="checkbox" />
+      <span>Show Touch Controls</span>
     </label>
-    <button class="btn close-panel">Back</button>
-  </div>
+    <label>
+      SFX Volume
+      <input id="set-vol" type="range" min="0" max="1" step="0.05" value="0.7" />
+    </label>
+    <label>
+      Music Volume
+      <input id="set-music-vol" type="range" min="0" max="1" step="0.05" value="0.4" />
+    </label>
+    <div class="row">
+      <button class="btn close-panel primary" type="button">Done</button>
+    </div>
+  </section>
+
+  <!-- RESULTS PANEL -->
+  <section id="results-panel" class="panel wide-panel hidden">
+    <div class="panel-head">
+      <h2 id="res-title">Round Complete</h2>
+      <span id="res-score-line">BLUE 0 — 0 RED</span>
+    </div>
+    <div id="res-winner" class="winner-banner">ROUND COMPLETE</div>
+    <div id="res-details"></div>
+    <div id="res-countdown" class="status-line"></div>
+    <div class="row">
+      <button id="btn-res-lobby" class="btn hidden" type="button">Party Lobby</button>
+      <button id="btn-res-menu" class="btn primary" type="button">Main Menu</button>
+    </div>
+  </section>
 
   <!-- IN-GAME HUD -->
   <div id="hud" class="hidden">
-    <!-- Red edge pulse when a missile is chasing you -->
-    <div id="missile-vignette" class="missile-vignette hidden"></div>
-
-    <!-- Container for 2D plane markers -->
     <div id="plane-markers"></div>
+    <div id="missile-vignette" class="missile-vignette hidden"></div>
+    <div id="missile-alert" class="missile-alert hidden">MISSILE INCOMING</div>
 
     <div class="hud-top">
-      <div class="score-box"><span class="blue">BLUE <b id="hud-blue">0</b></span> · <span id="hud-timer">05:00</span> · <span class="red">RED <b id="hud-red">0</b></span></div>
+      <div class="score-box">
+        <span class="blue">BLUE <b id="hud-blue">0</b></span>
+        <span> · <b id="hud-timer">05:00</b> · </span>
+        <span class="red"><b id="hud-red">0</b> RED</span>
+      </div>
       <div id="hud-objective" class="objective"></div>
       <div id="hud-status-banner" class="status-banner hidden"></div>
       <div id="hud-killfeed" class="killfeed"></div>
     </div>
 
-    <!-- Incoming missile alert banner -->
-    <div id="missile-alert" class="missile-alert hidden">⚠ MISSILE INCOMING</div>
-
     <div id="hud-leaderboard" class="leaderboard hidden"></div>
 
-    <!-- Central Lock-On Box -->
-    <div id="lock-reticle" class="reticle-box">
+    <div class="reticle-box">
+      <span class="c tl"></span>
+      <span class="c tr"></span>
+      <span class="c bl"></span>
+      <span class="c br"></span>
       <div class="crosshair"></div>
     </div>
-    <div id="target-box" class="target-box hidden"><span id="target-label"></span></div>
+
+    <div id="target-box" class="target-box hidden">
+      <span id="target-label"></span>
+    </div>
 
     <div class="hud-left">
-      <div>SPD <b id="hud-speed">0</b> kt</div>
-      <div>ALT <b id="hud-alt">0</b> m</div>
-      <div>HDG <b id="hud-hdg">000</b>°</div>
-      <div>THR <b id="hud-thr">50</b>%</div>
+      <div><span>SPD</span><b id="hud-speed">0</b></div>
+      <div><span>ALT</span><b id="hud-alt">0</b></div>
+      <div><span>HDG</span><b id="hud-hdg">000</b></div>
+      <div><span>THR</span><b id="hud-thr">0</b></div>
     </div>
+
     <div class="hud-right">
-      <div>HP <b id="hud-hp">100</b>%</div>
-      <div>GUN <b id="hud-ammo">600</b></div>
-      <div>MSL <b id="hud-missiles">6</b></div>
-      <div>FLR <b id="hud-flares">4</b></div>
-      <div id="hud-wave" class="wave-badge"></div>
+      <div><span>HP</span><b id="hud-hp">100</b></div>
+      <div><span>GUN</span><b id="hud-ammo">0</b></div>
+      <div><span>MSL</span><b id="hud-missiles">0</b></div>
+      <div><span>FLR</span><b id="hud-flares">4</b></div>
+      <div id="hud-extra" class="extra-badge"></div>
     </div>
 
     <canvas id="radar-canvas" width="136" height="136"></canvas>
 
-    <!-- Mobile Touch Controls -->
-    <div id="mobile-controls" class="mobile-controls hidden">
-      <div class="dpad">
-        <button data-key="KeyW" class="mbtn up">▲</button>
-        <button data-key="KeyA" class="mbtn left">◀</button>
-        <button data-key="KeyD" class="mbtn right">▶</button>
-        <button data-key="KeyS" class="mbtn down">▼</button>
-      </div>
-      <div class="actions">
-        <button data-key="ShiftLeft" class="mbtn act">BST</button>
-        <button data-key="KeyX" class="mbtn act flare-standby">FLR</button>
-        <button data-key="KeyF" class="mbtn act danger">MSL</button>
-        <button data-key="Space" class="mbtn act fire">GUN</button>
-      </div>
+    <div id="controls-hud" class="controls-hud">
+      <span><b>W/S</b>Pitch</span>
+      <span><b>A/D</b>Roll</span>
+      <span><b>Q/E</b>Yaw</span>
+      <span><b>Shift</b>Thrust</span>
+      <span><b>Ctrl</b>Brake</span>
+      <span><b>Space</b>Cannon</span>
+      <span><b>F</b>Missile</span>
+      <span><b>X</b>Flares</span>
+      <span><b>C/G</b>Cam/Gear</span>
     </div>
 
     <div class="hud-bottom">
-      <button id="btn-pause" class="btn small">Exit Match</button>
+      <button id="btn-pause" class="btn small" type="button">EXIT</button>
     </div>
   </div>
 
-  <!-- RESULTS -->
-  <div id="results-panel" class="panel hidden">
-    <h2 id="res-title">Match Complete</h2>
-    <div id="res-details" class="stats-box"></div>
-    <button id="btn-res-menu" class="btn primary">Return to Menu</button>
+  <!-- MOBILE CONTROLS -->
+  <div id="mobile-controls" class="mobile-controls hidden">
+    <div class="dpad">
+      <button class="mbtn up" data-key="KeyW" type="button">W</button>
+      <button class="mbtn down" data-key="KeyS" type="button">S</button>
+      <button class="mbtn left" data-key="KeyA" type="button">A</button>
+      <button class="mbtn right" data-key="KeyD" type="button">D</button>
+    </div>
+    <div class="actions">
+      <button class="mbtn fire" data-key="Space" type="button">GUN</button>
+      <button class="mbtn danger" data-key="KeyF" type="button">MSL</button>
+      <button class="mbtn flare-standby" data-key="KeyX" type="button">FLR</button>
+      <button class="mbtn" data-key="ShiftLeft" type="button">THR</button>
+    </div>
   </div>
 
-  <script type="module" src="/src/main.js"></script>
+  <script type="module" src="./src/main.js"></script>
 </body>
 </html>
