@@ -11,7 +11,6 @@
 
   <!-- SLEEK ANIMATED MAIN MENU (SEPARATE FROM GAME) -->
   <div id="main-menu" class="menu-shell">
-    <!-- Animated tactical background layers -->
     <div class="bg-grid"></div>
     <div class="bg-radar"></div>
     <div class="bg-jet jet-1">✈</div>
@@ -22,7 +21,7 @@
       <div class="menu-left">
         <div class="brand">
           <div class="badge-row">
-            <span class="badge-pill">LIVE BUILD v6</span>
+            <span class="badge-pill">LIVE BUILD v6.1</span>
             <span class="status-dot">●</span>
             <span class="badge-text">SERVERS ONLINE</span>
           </div>
@@ -67,8 +66,8 @@
             </defs>
           </svg>
           <div class="telemetry-strip">
-            <div><small>MAX SPD</small><b id="menu-spd">310</b></div>
-            <div><small>AGILITY</small><b id="menu-trn">2.1</b></div>
+            <div><small>MAX SPD</small><b id="menu-spd">255</b></div>
+            <div><small>AGILITY</small><b id="menu-trn">1.85</b></div>
             <div><small>ARMOR</small><b id="menu-hp">120</b></div>
             <div><small>MISSILES</small><b id="menu-msl">6</b></div>
           </div>
@@ -116,7 +115,7 @@
   <!-- ONLINE MULTIPLAYER -->
   <div id="mp-panel" class="panel hidden">
     <h2>Online Multiplayer</h2>
-    <p class="hint">Pick your region for lower delay. Leave Room Code blank to drop into a random room with a shareable code (max 12 players).</p>
+    <p class="hint">Pick your region for lower delay. Leave Room Code blank to drop into a random room with a shareable code (max 12 human players; local AI does not count toward the cap).</p>
     <label>Callsign
       <input id="mp-name" type="text" maxlength="16" placeholder="Pilot" />
     </label>
@@ -182,7 +181,10 @@
 
   <!-- IN-GAME HUD -->
   <div id="hud" class="hidden">
-    <!-- Container for 2D plane markers so you can ALWAYS see other aircraft -->
+    <!-- Red edge pulse when a missile is chasing you -->
+    <div id="missile-vignette" class="missile-vignette hidden"></div>
+
+    <!-- Container for 2D plane markers -->
     <div id="plane-markers"></div>
 
     <div class="hud-top">
@@ -191,6 +193,9 @@
       <div id="hud-status-banner" class="status-banner hidden"></div>
       <div id="hud-killfeed" class="killfeed"></div>
     </div>
+
+    <!-- Incoming missile alert banner -->
+    <div id="missile-alert" class="missile-alert hidden">⚠ MISSILE INCOMING</div>
 
     <div id="hud-leaderboard" class="leaderboard hidden"></div>
 
@@ -226,7 +231,7 @@
       </div>
       <div class="actions">
         <button data-key="ShiftLeft" class="mbtn act">BST</button>
-        <button data-key="KeyX" class="mbtn act">FLR</button>
+        <button data-key="KeyX" class="mbtn act flare-standby">FLR</button>
         <button data-key="KeyF" class="mbtn act danger">MSL</button>
         <button data-key="Space" class="mbtn act fire">GUN</button>
       </div>
