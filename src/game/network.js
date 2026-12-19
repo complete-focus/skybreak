@@ -1,5 +1,23 @@
+import { MULTIPLAYER_SERVER_URL } from '../config/server.js';
+
+function toHttpBase(url) {
+  return String(url || '')
+    .trim()
+    .replace(/^wss:\/\//i, 'https://')
+    .replace(/^ws:\/\//i, 'http://')
+    .replace(/\/+$/, '');
+}
+
+function toWsBase(url) {
+  return String(url || '')
+    .trim()
+    .replace(/^https:\/\//i, 'wss://')
+    .replace(/^http:\/\//i, 'ws://')
+    .replace(/\/+$/, '');
+}
+
 export class NetworkClient {
-  constructor({ onStatus, onWelcome, onMessage, onDisconnect }) {
+  constructor({ onStatus, onWelcome, onMessage, onDisconnect } = {}) {
     this.onStatus = onStatus;
     this.onWelcome = onWelcome;
     this.onMessage = onMessage;
@@ -7,82 +25,103 @@ export class NetworkClient {
     this.ws = null;
     this.connected = false;
     this.playerId = null;
-    this.room = null;
-    this.region = 'EU';
-    this.mode = 'standard';
   }
 
-  connect({ baseUrl, region, room, mode = 'standard', name, team = 'blue', aircraft }) {
+  static async findRoom(region = 'NA', mode = 'public', size = 1) {
+    const httpBase = toHttpBase(MULTIPLAYER_SERVER_URL);
+    const url = new URL(`${httpBase}/find`);
+    url.searchParams.set('region', region);
+    url.searchParams.set('mode', mode);
+    url.searchParams.set('size', String(Math.max(1, size)));
+
+    const res = await fetch(url.toString(), { method: 'GET' });
+    if (!res.ok) throw new Error(`Matchmaking failed (${res.status})`);
+    return res.json();
+  }
+
+  connect({
+    baseUrl = MULTIPLAYER_SERVER_URL,
+    kind = 'online',
+    region = 'NA',
+    room = '',
+    mode = 'public',
+    name = 'Pilot',
+    team = '',
+    aircraft = ''
+  } = {}) {
     this.disconnect();
-    this.region = region;
-    this.room = room;
-    this.mode = mode;
 
-    const params = new URLSearchParams({
-      region,
-      room,
-      mode,
-      name,
-      team,
-      aircraft
-    });
-    const wsUrl = `${baseUrl}/ws?${params.toString()}`;
-    this.onStatus?.(`Connecting to ${region} / ${room}...`);
+    const wsBase = toWsBase(baseUrl);
+    const url = new URL(`${wsBase}/ws`);
+    url.searchParams.set('kind', kind);
+    url.searchParams.set('region', region);
+    url.searchParams.set('room', room);
+    url.searchParams.set('mode', mode);
+    url.searchParams.set('name', name);
+    if (team) url.searchParams.set('team', team);
+    if (aircraft) url.searchParams.set('aircraft', aircraft);
 
-    const ws = new WebSocket(wsUrl);
+    this.onStatus?.(kind === 'party' ? 'Connecting to party lobby...' : 'Connecting to match...');
+
+    const ws = new WebSocket(url.toString());
     this.ws = ws;
 
     ws.onopen = () => {
       if (this.ws !== ws) return;
       this.connected = true;
-      this.onStatus?.(`Connected to ${room}`);
+      this.onStatus?.('Connected');
     };
 
     ws.onmessage = (event) => {
       if (this.ws !== ws) return;
+      let msg;
       try {
-        const msg = JSON.parse(event.data);
-        if (msg.type === 'welcome') {
-          this.playerId = msg.id;
-          this.room = msg.room || room;
-          this.onWelcome?.(msg);
-        } else {
-          this.onMessage?.(msg);
-        }
-      } catch {}
+        msg = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+
+      if (msg.type === 'welcome') {
+        this.playerId = msg.id;
+        this.onWelcome?.(msg);
+        return;
+      }
+      this.onMessage?.(msg);
     };
 
     ws.onerror = () => {
       if (this.ws !== ws) return;
-      this.onStatus?.('Connection error — check room code or retry');
+      this.onStatus?.('Connection error');
     };
 
     ws.onclose = () => {
       if (this.ws !== ws) return;
-      this.connected = false;
       this.ws = null;
+      this.connected = false;
+      this.playerId = null;
       this.onDisconnect?.();
     };
   }
 
-  send(data) {
+  sendState(pos, quat, hp, alive) {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    try { this.ws.send(JSON.stringify(data)); } catch {}
-  }
-
-  sendEvent(data) {
-    this.send(data);
-  }
-
-  sendState(pos, quat, hp, alive = true, shield = false) {
-    this.send({
+    this.ws.send(JSON.stringify({
       type: 'state',
-      p: [pos.x, pos.y, pos.z],
-      q: [quat.x, quat.y, quat.z, quat.w],
-      hp,
-      alive,
-      shield
-    });
+      p: [Math.round(pos.x * 100) / 100, Math.round(pos.y * 100) / 100, Math.round(pos.z * 100) / 100],
+      q: [
+        Math.round(quat.x * 10000) / 10000,
+        Math.round(quat.y * 10000) / 10000,
+        Math.round(quat.z * 10000) / 10000,
+        Math.round(quat.w * 10000) / 10000
+      ],
+      hp: Math.round(hp),
+      alive: Boolean(alive)
+    }));
+  }
+
+  sendEvent(payload) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify(payload));
   }
 
   disconnect() {
