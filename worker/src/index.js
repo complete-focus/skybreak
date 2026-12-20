@@ -26,6 +26,20 @@ const MAP_POOL = [
 const VALID_MAPS = new Set(MAP_POOL);
 const VALID_DIFFS = new Set(['easy', 'medium', 'hard']);
 
+// Matches real aircraft IDs in src/config/aircraft.js
+const DEFAULT_AIRCRAFT = 'f_kestrel';
+const BOT_AIRCRAFT_POOL = [
+  'f_kestrel',
+  'f_valkyrie',
+  'f_corsair',
+  'f_dart',
+  'f_talon',
+  'f_mirage',
+  'f_tempest',
+  'f_raptor',
+  'f_spectre'
+];
+
 const BLUE_BOT_NAMES = ['Viper-1', 'Falcon-2', 'Kestrel-3', 'Hawk-4', 'Atlas-5', 'Nova-6'];
 const RED_BOT_NAMES = ['Raven-1', 'Jackal-2', 'Talon-3', 'Kobra-4', 'Wraith-5', 'Onyx-6'];
 
@@ -38,6 +52,7 @@ const TARGET_DOGFIGHT_PER_TEAM = 1;
 const ROUND_MS_DEFAULT = 300_000; // 5 min
 const ROUND_MS_ESCORT = 180_000;  // 3 min
 const RESULTS_MS_PARTY = 10_000;  // 10s party lobby return countdown
+const DEATH_DEDUPE_MS = 1_500;
 const MATCH_PROBE_LIMIT = 10;
 
 function pickRandomMap() {
@@ -80,6 +95,13 @@ function cleanName(raw) {
     .trim()
     .slice(0, 20);
   return cleaned || 'Pilot';
+}
+
+function cleanAircraft(raw, fallback = DEFAULT_AIRCRAFT) {
+  const cleaned = String(raw || '')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 32);
+  return cleaned || fallback;
 }
 
 function cleanVec3(arr, fallback = null) {
@@ -373,11 +395,28 @@ export class GameRoom {
 
     const id = `p-${++this.playerSeq}-${Math.random().toString(36).slice(2, 6)}`;
     const name = cleanName(url.searchParams.get('name'));
-    const aircraft = String(url.searchParams.get('aircraft') || 'f16').slice(0, 32);
+    const aircraft = cleanAircraft(url.searchParams.get('aircraft'));
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     server.accept();
+
+    // If a new pilot joins an online public room sitting in results, open a live round for them
+    // while leaving existing pilots safely on the results screen until they click Play On.
+    const startedFromResults =
+      this.kind === 'online' &&
+      this.mode === 'public' &&
+      this.phase === 'results';
+
+    if (startedFromResults) {
+      this.clearTimers();
+      this.scores = { blue: 0, red: 0 };
+      this.resetPlayerStatsAndQueues(true);
+      this.resetBotStats();
+      this.phase = 'playing';
+      this.roundEndsAt = Date.now() + ROUND_MS_DEFAULT;
+      this.scheduleRoundTimer();
+    }
 
     const player = {
       id,
@@ -396,16 +435,6 @@ export class GameRoom {
       q: [0, team === 'red' ? 1 : 0, 0, team === 'red' ? 0 : 1]
     };
 
-    // If a new player joins an online public room sitting in results, start them in a live round
-    if (this.kind === 'online' && this.mode === 'public' && this.phase === 'results') {
-      this.scores = { blue: 0, red: 0 };
-      this.resetPlayerStatsAndQueues(false);
-      this.resetBotStats();
-      this.phase = 'playing';
-      this.roundEndsAt = Date.now() + ROUND_MS_DEFAULT;
-      this.scheduleRoundTimer();
-    }
-
     this.players.set(id, player);
     if (!this.hostId || !this.players.has(this.hostId)) {
       this.hostId = id;
@@ -416,7 +445,7 @@ export class GameRoom {
       this.kind === 'online' &&
       this.mode === 'dogfight' &&
       this.players.size === 2 &&
-      this.dogfightWithAi;
+      (this.dogfightWithAi || this.phase === 'results');
 
     if (this.kind === 'online') {
       this.dogfightWithAi = this.mode === 'dogfight' && this.players.size === 1;
@@ -452,6 +481,7 @@ export class GameRoom {
       {
         type: 'join',
         player: this.serializePlayer(player),
+        map: this.getActiveMap(),
         hostId: this.hostId,
         aiHostId: this.aiHostId,
         bots: this.serializeBots(),
@@ -460,11 +490,15 @@ export class GameRoom {
       player.id
     );
 
-    // If a 2nd human joined a 1v1 dogfight that had an AI stand-in, restart cleanly at 0-0
     if (isDogfightSecondHuman) {
       this.startFreshRound(true, false);
-    } else if (this.kind === 'online') {
-      this.broadcastAiSync();
+    } else {
+      if (startedFromResults) {
+        this.broadcastPlayOnUpdate(player.id);
+      }
+      if (this.kind === 'online') {
+        this.broadcastAiSync();
+      }
     }
 
     server.addEventListener('message', (evt) => this.handleMessage(player, evt.data));
@@ -521,9 +555,10 @@ export class GameRoom {
 
       // ---- Authoritative AI Host State Sync ----
       case 'ai_state': {
-        if (player.id !== this.aiHostId) break;
+        if (player.id !== this.aiHostId || this.phase !== 'playing') break;
         if (!Array.isArray(msg.bots)) break;
 
+        const now = Date.now();
         const updates = [];
         for (const raw of msg.bots.slice(0, 12)) {
           if (!raw || typeof raw.id !== 'string') continue;
@@ -534,8 +569,15 @@ export class GameRoom {
           const q = cleanQuat(raw.q);
           if (p) bot.p = p;
           if (q) bot.q = q;
-          if (typeof raw.hp === 'number') bot.hp = clamp(raw.hp, 0, 500, bot.hp);
-          if (typeof raw.alive === 'boolean') bot.alive = raw.alive;
+
+          // Ignore stale "alive" flickers right after a server-confirmed death
+          const inDeathWindow = bot.lastDeathAt > 0 && now - bot.lastDeathAt < DEATH_DEDUPE_MS;
+          if (typeof raw.hp === 'number') {
+            bot.hp = inDeathWindow ? 0 : clamp(raw.hp, 0, 500, bot.hp);
+          }
+          if (typeof raw.alive === 'boolean') {
+            bot.alive = inDeathWindow ? false : raw.alive;
+          }
           updates.push(this.serializeBot(bot));
         }
 
@@ -554,6 +596,7 @@ export class GameRoom {
 
       // ---- PvP & AI Missile / Flare Sync ----
       case 'missile_fire': {
+        if (this.phase !== 'playing' || player.inResults) break;
         const origin = cleanVec3(msg.origin);
         const dir = cleanVec3(msg.dir);
         if (!msg.missileId || !origin || !dir) break;
@@ -601,6 +644,7 @@ export class GameRoom {
       }
 
       case 'flare_deploy': {
+        if (this.phase !== 'playing' || player.inResults) break;
         const pos = cleanVec3(msg.pos);
         const missileIds = Array.isArray(msg.missileIds)
           ? msg.missileIds.slice(0, 20).map(x => String(x).slice(0, 64))
@@ -627,7 +671,7 @@ export class GameRoom {
         break;
       }
 
-      // ---- Combat Hit (Human→Human, Human→Bot, Bot→Human) ----
+      // ---- Combat Hit (Human↔Human, Human→Bot, Bot→Human) ----
       case 'hit': {
         if (this.phase !== 'playing' || player.inResults) break;
         const dmg = clamp(msg.dmg, 0, 120, 0);
@@ -646,7 +690,7 @@ export class GameRoom {
 
         const humanTarget = this.players.get(msg.targetId);
         if (humanTarget) {
-          if (humanTarget.inResults) break;
+          if (humanTarget.inResults || !humanTarget.alive) break;
           if (humanTarget.id === attackerId || humanTarget.team === attackerTeam) break;
           this.send(humanTarget.ws, {
             type: 'hit',
@@ -659,9 +703,9 @@ export class GameRoom {
         }
 
         const botTarget = this.bots.get(msg.targetId);
-        if (botTarget && botTarget.team !== attackerTeam && this.aiHostId) {
+        if (botTarget && botTarget.alive && botTarget.team !== attackerTeam && this.aiHostId) {
           const aiHost = this.players.get(this.aiHostId);
-          if (aiHost) {
+          if (aiHost && !aiHost.inResults) {
             this.send(aiHost.ws, {
               type: 'hit',
               dmg,
@@ -678,7 +722,7 @@ export class GameRoom {
       case 'died': {
         if (this.phase !== 'playing' || player.inResults) break;
         const now = Date.now();
-        if (now - player.lastDeathAt < 1500) break;
+        if (player.lastDeathAt > 0 && now - player.lastDeathAt < DEATH_DEDUPE_MS) break;
         player.lastDeathAt = now;
         player.alive = false;
         player.hp = 0;
@@ -722,20 +766,25 @@ export class GameRoom {
 
         const botVictim = msg.victimId ? this.bots.get(msg.victimId) : null;
         if (botVictim) {
-          if (now - botVictim.lastDeathAt < 1500) break;
+          if (botVictim.lastDeathAt > 0 && now - botVictim.lastDeathAt < DEATH_DEDUPE_MS) break;
+
+          const humanKiller = msg.killerId ? this.players.get(msg.killerId) : player;
+          const botKiller = msg.killerId && !this.players.has(msg.killerId)
+            ? this.bots.get(msg.killerId)
+            : null;
+
+          if (botKiller && player.id !== this.aiHostId) break;
+          if (botKiller && botKiller.team === botVictim.team) break;
+
           botVictim.lastDeathAt = now;
           botVictim.deaths++;
           botVictim.alive = false;
           botVictim.hp = 0;
 
-          const humanKiller = msg.killerId ? this.players.get(msg.killerId) : player;
-          const botKiller = !this.players.has(msg.killerId) && msg.killerId ? this.bots.get(msg.killerId) : null;
-
           let killerLabel = cleanName(msg.killerName || 'Pilot');
           let resolvedKillerId = null;
 
           if (botKiller && botKiller.team !== botVictim.team) {
-            if (player.id !== this.aiHostId) break;
             botKiller.kills++;
             killerLabel = botKiller.name;
             resolvedKillerId = botKiller.id;
@@ -903,22 +952,8 @@ export class GameRoom {
       this.roundEndsAt = Date.now() + ROUND_MS_DEFAULT;
       this.scheduleRoundTimer();
 
-      // Send immediate round_reset to the pilot who clicked Play On
       this.send(player.ws, this.buildRoundResetPacket(false));
-
-      // Let others still reading the scoreboard know the next round is open to join
-      const readyCount = Array.from(this.players.values()).filter(p => !p.inResults).length;
-      for (const other of this.players.values()) {
-        if (other.id === player.id) continue;
-        this.send(other.ws, {
-          type: 'play_on_update',
-          roundLive: true,
-          readyCount,
-          totalCount: this.players.size,
-          roundEndsAt: this.roundEndsAt,
-          map: this.getActiveMap()
-        });
-      }
+      this.broadcastPlayOnUpdate(player.id);
       return;
     }
 
@@ -931,19 +966,23 @@ export class GameRoom {
       // Drop directly into the ongoing round without resetting live scores
       this.send(player.ws, this.buildRoundResetPacket(false));
       if (hostChanged) this.broadcastAiSync();
+      this.broadcastPlayOnUpdate(null, true);
+    }
+  }
 
-      const readyCount = Array.from(this.players.values()).filter(p => !p.inResults).length;
-      for (const other of this.players.values()) {
-        if (!other.inResults) continue;
-        this.send(other.ws, {
-          type: 'play_on_update',
-          roundLive: true,
-          readyCount,
-          totalCount: this.players.size,
-          roundEndsAt: this.roundEndsAt,
-          map: this.getActiveMap()
-        });
-      }
+  broadcastPlayOnUpdate(excludeId = null, onlyInResults = false) {
+    const readyCount = Array.from(this.players.values()).filter(p => !p.inResults).length;
+    for (const other of this.players.values()) {
+      if (excludeId && other.id === excludeId) continue;
+      if (onlyInResults && !other.inResults) continue;
+      this.send(other.ws, {
+        type: 'play_on_update',
+        roundLive: true,
+        readyCount,
+        totalCount: this.players.size,
+        roundEndsAt: this.roundEndsAt,
+        map: this.getActiveMap()
+      });
     }
   }
 
@@ -1031,10 +1070,12 @@ export class GameRoom {
     this.roundEndsAt = 0;
     this.bots.clear();
     this.resetPlayerStatsAndQueues(false);
+    this.electAiHost();
 
     this.broadcast({
       type: 'party_return_lobby',
       hostId: this.hostId,
+      map: this.getActiveMap(),
       partyConfig: this.partyConfig,
       players: this.serializePlayers(),
       bots: [],
@@ -1076,6 +1117,7 @@ export class GameRoom {
     this.broadcast({
       type: 'leave',
       id,
+      map: this.getActiveMap(),
       hostId: this.hostId,
       aiHostId: this.aiHostId,
       bots: this.serializeBots(),
@@ -1116,7 +1158,6 @@ export class GameRoom {
 
     let changed = false;
 
-    // Trim excess bots when real humans join
     while (blueBots.length > needBlue) {
       const removed = blueBots.pop();
       this.bots.delete(removed.id);
@@ -1128,7 +1169,6 @@ export class GameRoom {
       changed = true;
     }
 
-    // Spawn missing bots so matches stay lively even when alone
     while (blueBots.length < needBlue) {
       const bot = this.createBot('blue', blueBots);
       this.bots.set(bot.id, bot);
@@ -1157,15 +1197,17 @@ export class GameRoom {
     const names = team === 'red' ? RED_BOT_NAMES : BLUE_BOT_NAMES;
     const used = new Set(existingTeamBots.map(b => b.name));
     const name = names.find(n => !used.has(n)) || `${team === 'red' ? 'Red' : 'Blue'}-AI-${this.botSeq + 1}`;
-    const id = `bot-${team}-${++this.botSeq}`;
+    const seq = ++this.botSeq;
+    const id = `bot-${team}-${seq}`;
     const slot = existingTeamBots.length;
     const zPos = team === 'red' ? -155 - slot * 22 : 155 + slot * 22;
+    const aircraft = BOT_AIRCRAFT_POOL[(seq - 1) % BOT_AIRCRAFT_POOL.length];
 
     return {
       id,
       name,
       team,
-      aircraft: 'f16',
+      aircraft,
       hp: 100,
       alive: true,
       kills: 0,
@@ -1206,7 +1248,7 @@ export class GameRoom {
       p.hp = 100;
       p.alive = true;
       p.lastDeathAt = 0;
-      p.inResults = keepInResults ? true : false;
+      p.inResults = Boolean(keepInResults);
       p.queueIndex = counts[p.team]++;
     }
   }
@@ -1311,6 +1353,7 @@ export class GameRoom {
     this.broadcast({
       type: 'party_state',
       hostId: this.hostId,
+      map: this.getActiveMap(),
       partyConfig: this.partyConfig,
       players: this.serializePlayers()
     });
