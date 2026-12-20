@@ -11,48 +11,163 @@ const engine = new GameEngine(
   audio
 );
 
-let selectedAircraftId = AIRCRAFT[1].id;
+let selectedAircraftId = AIRCRAFT[1]?.id || AIRCRAFT[0].id;
 let selectedLivery = 'steel';
 let callsign = localStorage.getItem('skybreak_callsign') || 'Pilot';
 let showTouch = 'ontouchstart' in window;
+let invertPitch = localStorage.getItem('skybreak_invert_pitch') === '1';
 
-// Party state
+// Party & connection state
 let inParty = false;
 let partyCode = '';
 let partyHostId = null;
 let partyMembers = [];
 let partyConfig = { mode: 'dogfight', map: 'mountain', aiEnabled: false, aiDiff: 'medium' };
 let resultsCountdownTimer = null;
+let damageFlashTimer = null;
+let prevScores = { blue: 0, red: 0 };
 let activeRoomContext = null; // 'sp' | 'online' | 'party'
 let pendingConnectionKind = null; // 'party' | 'online' | null
 let partyMismatchError = false;
 
 const $ = (id) => document.getElementById(id);
-const panels = ['sp-panel', 'mp-panel', 'party-panel', 'party-lobby-panel', 'hangar-panel', 'settings-panel', 'results-panel'];
+const escHtml = (str) => String(str ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;');
+
+const panels = [
+  'sp-panel',
+  'mp-panel',
+  'party-panel',
+  'party-lobby-panel',
+  'hangar-panel',
+  'settings-panel',
+  'results-panel'
+];
+
 const showPanel = (id) => {
   panels.forEach(p => $(p).classList.add('hidden'));
-  if (id) $(id).classList.remove('hidden');
+  if (id) {
+    const el = $(id);
+    el.classList.remove('hidden');
+    // Restart panel entrance animation cleanly
+    el.style.animation = 'none';
+    void el.offsetWidth;
+    el.style.animation = '';
+    audio.ensureContext();
+    audio.playPanelOpen();
+  }
 };
 
-// Unlock UI music on first user gesture
-const unlockMusic = () => {
-  if (engine.mode === 'menu' || engine.mode === 'hangar') audio.startMenuMusic();
-  window.removeEventListener('pointerdown', unlockMusic);
-  window.removeEventListener('keydown', unlockMusic);
+// =========================================================
+// AUDIO UNLOCK, MUSIC SYNC & UI BUTTON SFX
+// =========================================================
+const syncMusicButtons = () => {
+  const label = audio.musicMuted ? 'MUSIC: OFF' : 'MUSIC: ON';
+  const menuBtn = $('btn-music-toggle');
+  const hudBtn = $('btn-hud-music');
+  if (menuBtn) menuBtn.textContent = label;
+  if (hudBtn) hudBtn.textContent = label;
 };
-window.addEventListener('pointerdown', unlockMusic);
-window.addEventListener('keydown', unlockMusic);
 
-$('btn-music-toggle').onclick = () => {
+const toggleMusic = () => {
   audio.ensureContext();
   const muted = audio.toggleMusicMute();
-  $('btn-music-toggle').textContent = muted ? 'MUSIC: OFF' : 'MUSIC: ON';
-  if (!muted && (engine.mode === 'menu' || engine.mode === 'hangar')) audio.startMenuMusic();
+  syncMusicButtons();
+  if (!muted) {
+    if (engine.mode === 'playing') {
+      audio.startGameMusic(engine.isMultiplayer && engine.mpMode === 'public' ? 'air_superiority' : engine.spMode);
+    } else {
+      audio.startMenuMusic();
+    }
+  }
 };
 
-const clearMissileAlertUI = () => {
-  $('missile-alert').classList.add('hidden');
-  $('missile-vignette').classList.add('hidden');
+const unlockAudio = () => {
+  audio.ensureContext();
+  if (engine.mode === 'menu' || engine.mode === 'hangar') {
+    if (!audio.musicMuted) audio.startMenuMusic();
+  } else if (engine.mode === 'playing' && !audio.musicMuted) {
+    audio.startGameMusic(engine.isMultiplayer && engine.mpMode === 'public' ? 'air_superiority' : engine.spMode);
+  }
+  window.removeEventListener('pointerdown', unlockAudio);
+  window.removeEventListener('keydown', unlockAudio);
+};
+window.addEventListener('pointerdown', unlockAudio);
+window.addEventListener('keydown', unlockAudio);
+
+$('btn-music-toggle').onclick = toggleMusic;
+$('btn-hud-music').onclick = toggleMusic;
+
+window.addEventListener('keydown', (e) => {
+  const tag = e.target?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+  if (e.code === 'KeyM' && !e.repeat) {
+    toggleMusic();
+  }
+});
+
+// Subtle hover / click sound feedback across interactive UI controls
+document.addEventListener('pointerover', (e) => {
+  const target = e.target.closest?.('.nav-item, .btn, .icon-btn, .team-chip, .ac-item');
+  if (!target || target.disabled) return;
+  if (e.relatedTarget && target.contains(e.relatedTarget)) return;
+  audio.playHover();
+});
+
+document.addEventListener('click', (e) => {
+  const target = e.target.closest?.('.nav-item, .btn, .icon-btn, .team-chip, .ac-item');
+  if (!target || target.disabled) return;
+  audio.ensureContext();
+  audio.playClick();
+});
+
+// =========================================================
+// VISUAL FX HELPERS (SCORE POP, KILLFEED, DAMAGE FLASH)
+// =========================================================
+const triggerScorePop = (el) => {
+  if (!el) return;
+  el.classList.remove('score-pop');
+  void el.offsetWidth;
+  el.classList.add('score-pop');
+};
+
+const showKillFeed = (txt) => {
+  const el = $('hud-killfeed');
+  if (!el) return;
+  el.textContent = txt || '';
+  if (txt) {
+    el.classList.remove('killfeed-pop');
+    void el.offsetWidth;
+    el.classList.add('killfeed-pop');
+  }
+};
+
+const triggerDamageFlash = () => {
+  const vig = $('damage-vignette');
+  if (!vig) return;
+  if (damageFlashTimer) clearTimeout(damageFlashTimer);
+  vig.classList.remove('hidden');
+  vig.style.animation = 'none';
+  void vig.offsetWidth;
+  vig.style.animation = '';
+  damageFlashTimer = setTimeout(() => {
+    vig.classList.add('hidden');
+    damageFlashTimer = null;
+  }, 440);
+};
+
+const clearCombatOverlays = () => {
+  if (damageFlashTimer) {
+    clearTimeout(damageFlashTimer);
+    damageFlashTimer = null;
+  }
+  $('damage-vignette')?.classList.add('hidden');
+  $('hud-speedlines')?.classList.add('hidden');
+  $('missile-alert')?.classList.add('hidden');
+  $('missile-vignette')?.classList.add('hidden');
   const flrBtn = document.querySelector('.mbtn[data-key="KeyX"]');
   if (flrBtn) {
     flrBtn.classList.remove('flare-ready');
@@ -67,6 +182,40 @@ const clearResultsTimer = () => {
   }
 };
 
+// =========================================================
+// INVERT PITCH ACCESSIBILITY SETTING
+// =========================================================
+const syncPitchLabels = () => {
+  engine.invertPitch = invertPitch;
+  $('set-invert-pitch').checked = invertPitch;
+
+  if (invertPitch) {
+    $('menu-pitch-keys').textContent = 'W/S';
+    $('menu-pitch-text').textContent = 'Pitch (Inv)';
+    $('hud-pitch-keys').textContent = 'W/S';
+    $('hud-pitch-text').textContent = 'Pitch (Inv)';
+    $('pitch-mode-hint').textContent = 'Inverted: W pitches nose DOWN, S pitches nose UP.';
+    $('mbtn-up').textContent = 'W ↓';
+    $('mbtn-up').setAttribute('aria-label', 'W pitch down');
+    $('mbtn-down').textContent = 'S ↑';
+    $('mbtn-down').setAttribute('aria-label', 'S pitch up');
+  } else {
+    $('menu-pitch-keys').textContent = 'W/S';
+    $('menu-pitch-text').textContent = 'Pitch';
+    $('hud-pitch-keys').textContent = 'W/S';
+    $('hud-pitch-text').textContent = 'Pitch';
+    $('pitch-mode-hint').textContent = 'Standard: W pitches nose UP, S pitches nose DOWN.';
+    $('mbtn-up').textContent = 'W';
+    $('mbtn-up').setAttribute('aria-label', 'W pitch up');
+    $('mbtn-down').textContent = 'S';
+    $('mbtn-down').setAttribute('aria-label', 'S pitch down');
+  }
+};
+syncPitchLabels();
+
+// =========================================================
+// MENU & BANNER
+// =========================================================
 const showMenu = (keepParty = false) => {
   clearResultsTimer();
   if (!keepParty) {
@@ -80,13 +229,14 @@ const showMenu = (keepParty = false) => {
   pendingConnectionKind = null;
   partyMismatchError = false;
   engine.stopGame();
-  clearMissileAlertUI();
+  clearCombatOverlays();
   showPanel(null);
   $('hud').classList.add('hidden');
   $('mobile-controls').classList.add('hidden');
   $('game-canvas').classList.add('hidden');
   $('main-menu').classList.remove('hidden');
   updateBanner();
+  syncMusicButtons();
   if (!audio.musicMuted) audio.startMenuMusic();
 };
 
@@ -113,14 +263,20 @@ document.querySelectorAll('.mbtn').forEach(btn => {
   const code = btn.dataset.key;
   const down = (e) => {
     e.preventDefault();
+    audio.ensureContext();
     engine.keys[code] = true;
     if (code === 'KeyX') engine.deployFlares();
   };
-  const up = (e) => { e.preventDefault(); engine.keys[code] = false; };
+  const up = (e) => {
+    e.preventDefault();
+    engine.keys[code] = false;
+  };
   btn.addEventListener('touchstart', down, { passive: false });
   btn.addEventListener('touchend', up, { passive: false });
+  btn.addEventListener('touchcancel', up, { passive: false });
   btn.addEventListener('mousedown', down);
   btn.addEventListener('mouseup', up);
+  btn.addEventListener('mouseleave', up);
 });
 
 // Singleplayer mode descriptions
@@ -140,6 +296,7 @@ $('sp-mode').onchange = (e) => {
 $('btn-play-sp').onclick = () => showPanel('sp-panel');
 $('btn-play-mp').onclick = () => {
   $('mp-name').value = callsign;
+  $('mp-status').textContent = '';
   toggleMpTeamSelect();
   showPanel('mp-panel');
 };
@@ -164,11 +321,16 @@ $('btn-hangar').onclick = () => {
   showPanel('hangar-panel');
 };
 $('btn-settings').onclick = () => showPanel('settings-panel');
-document.querySelectorAll('.close-panel').forEach(b => b.onclick = () => showMenu());
+document.querySelectorAll('.close-panel').forEach(b => b.onclick = () => showMenu(inParty));
 
-// Settings
+// Settings bindings
 $('set-graphics').onchange = (e) => engine.setQuality(e.target.value);
 $('set-arcade').onchange = (e) => { engine.arcade = e.target.checked; };
+$('set-invert-pitch').onchange = (e) => {
+  invertPitch = Boolean(e.target.checked);
+  localStorage.setItem('skybreak_invert_pitch', invertPitch ? '1' : '0');
+  syncPitchLabels();
+};
 $('set-vol').oninput = (e) => audio.setVolume(parseFloat(e.target.value));
 $('set-music-vol').oninput = (e) => audio.setMusicVolume(parseFloat(e.target.value));
 
@@ -179,7 +341,7 @@ function renderHangar() {
   AIRCRAFT.forEach(ac => {
     const div = document.createElement('div');
     div.className = `ac-item ${ac.id === selectedAircraftId ? 'selected' : ''}`;
-    div.innerHTML = `<span><b>${ac.name}</b></span><span>${ac.role}</span>`;
+    div.innerHTML = `<span><b>${escHtml(ac.name)}</b></span><span>${escHtml(ac.role)}</span>`;
     div.onclick = () => {
       selectedAircraftId = ac.id;
       engine.showShowcaseJet(ac, selectedLivery);
@@ -189,7 +351,7 @@ function renderHangar() {
   });
   const ac = AIRCRAFT.find(a => a.id === selectedAircraftId) || AIRCRAFT[0];
   $('aircraft-stats').innerHTML = `
-    <b>${ac.name}</b> — ${ac.role}<br/><i>${ac.desc}</i><br/>
+    <b>${escHtml(ac.name)}</b> — ${escHtml(ac.role)}<br/><i>${escHtml(ac.desc)}</i><br/>
     Speed: ${ac.maxSpeed} · Turn: ${ac.turn} · HP: ${ac.hp}<br/>
     Cannon: ${ac.ammo} · Missiles: ${ac.missiles}
   `;
@@ -203,12 +365,20 @@ function renderHangar() {
     engine.showShowcaseJet(ac, selectedLivery);
   };
 }
-$('btn-select-aircraft').onclick = () => showMenu();
+$('btn-select-aircraft').onclick = () => showMenu(inParty);
 
-// Lock-On marker
+// =========================================================
+// ENGINE CALLBACKS
+// =========================================================
+engine.onDamage = () => triggerDamageFlash();
+engine.onKillFeed = (txt) => showKillFeed(txt);
+
 engine.onLockUpdate = (t) => {
   const box = $('target-box');
-  if (!t) { box.classList.add('hidden'); return; }
+  if (!t) {
+    box.classList.add('hidden');
+    return;
+  }
   box.classList.remove('hidden');
   box.style.left = `${t.sx}px`;
   box.style.top = `${t.sy}px`;
@@ -225,8 +395,24 @@ engine.onHudUpdate = (s) => {
   $('hud-ammo').textContent = s.ammo;
   $('hud-missiles').textContent = s.missiles;
   $('hud-flares').textContent = s.flares;
-  $('hud-blue').textContent = s.scores.blue;
-  $('hud-red').textContent = s.scores.red;
+
+  const blueEl = $('hud-blue');
+  const redEl = $('hud-red');
+  if (s.scores.blue !== prevScores.blue) {
+    prevScores.blue = s.scores.blue;
+    blueEl.textContent = s.scores.blue;
+    triggerScorePop(blueEl);
+  } else {
+    blueEl.textContent = s.scores.blue;
+  }
+  if (s.scores.red !== prevScores.red) {
+    prevScores.red = s.scores.red;
+    redEl.textContent = s.scores.red;
+    triggerScorePop(redEl);
+  } else {
+    redEl.textContent = s.scores.red;
+  }
+
   $('hud-extra').textContent = s.extra || '';
 
   const alertEl = $('missile-alert');
@@ -247,24 +433,29 @@ engine.onHudUpdate = (s) => {
   }
 
   const st = $('hud-status-banner');
-  if (s.status) { st.classList.remove('hidden'); st.textContent = s.status; } else st.classList.add('hidden');
+  if (s.status) {
+    st.classList.remove('hidden');
+    st.textContent = s.status;
+  } else {
+    st.classList.add('hidden');
+  }
 
   if (s.time === null) {
     $('hud-timer').textContent = '∞';
   } else {
-    const m = Math.floor(s.time / 60), sec = Math.floor(s.time % 60);
+    const m = Math.floor(s.time / 60);
+    const sec = Math.floor(s.time % 60);
     $('hud-timer').textContent = `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
   }
 
   if (s.leaderboard && engine.spMode !== 'free_flight') {
     $('hud-leaderboard').classList.remove('hidden');
     $('hud-leaderboard').innerHTML = `<b>LEADERBOARD</b><br/>` +
-      s.leaderboard.map((p, i) => `${i + 1}. <span class="${p.team}">${p.name}</span> — ${p.kills}K`).join('<br/>');
+      s.leaderboard.map((p, i) => `${i + 1}. <span class="${p.team}">${escHtml(p.name)}</span> — ${p.kills}K`).join('<br/>');
   } else {
     $('hud-leaderboard').classList.add('hidden');
   }
 };
-engine.onKillFeed = (txt) => { $('hud-killfeed').textContent = txt; };
 
 // Singleplayer end handler
 engine.onMatchEnd = (info = {}) => {
@@ -282,7 +473,7 @@ engine.onMatchEnd = (info = {}) => {
 function showResultsPanel({ title, winner, scores, leaderboard, summaryHtml = '', resultsEndsAt = 0, isParty = false }) {
   clearResultsTimer();
   engine.roundOverFrozen = true;
-  clearMissileAlertUI();
+  clearCombatOverlays();
   $('hud').classList.add('hidden');
   $('mobile-controls').classList.add('hidden');
   $('main-menu').classList.add('hidden');
@@ -294,8 +485,8 @@ function showResultsPanel({ title, winner, scores, leaderboard, summaryHtml = ''
     const rows = leaderboard.map((p, i) => `
       <tr>
         <td>${i + 1}</td>
-        <td><span class="${p.team}">${p.name}</span></td>
-        <td>${p.team.toUpperCase()}</td>
+        <td><span class="${p.team}">${escHtml(p.name)}</span></td>
+        <td>${escHtml(String(p.team || '').toUpperCase())}</td>
         <td><b>${p.kills || 0}</b></td>
         <td>${p.deaths || 0}</td>
       </tr>
@@ -344,8 +535,11 @@ $('btn-res-lobby').onclick = () => {
 
 const enterMatchUI = () => {
   clearResultsTimer();
-  clearMissileAlertUI();
+  clearCombatOverlays();
+  prevScores = { blue: 0, red: 0 };
+  showKillFeed('');
   showPanel(null);
+  syncMusicButtons();
   $('main-menu').classList.add('hidden');
   $('game-canvas').classList.remove('hidden');
   $('hud').classList.remove('hidden');
@@ -358,7 +552,9 @@ const enterMatchUI = () => {
   }
 };
 
+// =========================================================
 // SINGLEPLAYER LAUNCH
+// =========================================================
 $('btn-sp-launch').onclick = () => {
   activeRoomContext = 'sp';
   const ac = AIRCRAFT.find(a => a.id === selectedAircraftId) || AIRCRAFT[0];
@@ -376,26 +572,35 @@ $('btn-sp-launch').onclick = () => {
   $('hud-objective').textContent = labelMap[spMode] || '';
 
   engine.startMatch({
-    aircraftSpec: ac, livery: selectedLivery, mapKey: $('sp-map').value,
-    spMode, difficulty: $('sp-diff').value,
-    isMultiplayer: false, aiEnabled: spMode !== 'free_flight',
-    network: null, team: 'blue', callsign
+    aircraftSpec: ac,
+    livery: selectedLivery,
+    mapKey: $('sp-map').value,
+    spMode,
+    difficulty: $('sp-diff').value,
+    isMultiplayer: false,
+    aiEnabled: spMode !== 'free_flight',
+    network: null,
+    team: 'blue',
+    callsign
   });
 };
 
-// PARTY LOBBY RENDER
+// =========================================================
+// PARTY LOBBY
+// =========================================================
 function openPartyLobby() {
   activeRoomContext = null;
   pendingConnectionKind = null;
   clearResultsTimer();
   engine.stopGame();
-  clearMissileAlertUI();
+  clearCombatOverlays();
   $('hud').classList.add('hidden');
   $('mobile-controls').classList.add('hidden');
   $('game-canvas').classList.add('hidden');
   $('main-menu').classList.remove('hidden');
   renderPartyLobby();
   showPanel('party-lobby-panel');
+  syncMusicButtons();
   if (!audio.musicMuted) audio.startMenuMusic();
 }
 
@@ -418,11 +623,19 @@ function renderPartyLobby() {
   partyMembers.forEach(p => {
     const row = document.createElement('div');
     row.className = 'member-row';
-    const crown = p.id === partyHostId ? ' (HOST)' : '';
-    row.innerHTML = `<span><b>${p.name}</b>${crown}</span>`;
+    const labelWrap = document.createElement('span');
+    const nameEl = document.createElement('b');
+    nameEl.textContent = p.name;
+    labelWrap.appendChild(nameEl);
+    if (p.id === partyHostId) {
+      labelWrap.appendChild(document.createTextNode(' (HOST)'));
+    }
+    row.appendChild(labelWrap);
+
     const btn = document.createElement('button');
+    btn.type = 'button';
     btn.className = `team-chip ${p.team}`;
-    btn.textContent = p.team.toUpperCase();
+    btn.textContent = String(p.team || 'blue').toUpperCase();
     btn.disabled = !isHost;
     btn.title = isHost ? 'Click to switch team' : 'Only host can change teams';
     btn.onclick = () => {
@@ -474,7 +687,9 @@ $('btn-party-queue').onclick = async () => {
   }
 };
 
+// =========================================================
 // SHARED WEBSOCKET CLIENT
+// =========================================================
 const network = new NetworkClient({
   onStatus: (s) => {
     $('mp-status').textContent = s;
@@ -530,15 +745,22 @@ const network = new NetworkClient({
       roundEndsAt: msg.roundEndsAt || 0
     });
     engine.scores = msg.scores || { blue: 0, red: 0 };
+    prevScores = { ...engine.scores };
     (msg.players || []).forEach(p => { if (p.id !== msg.id) engine.syncRemotePlayer(p); });
 
     if (msg.mode === 'dogfight' && msg.phase === 'waiting') {
-      $('hud-killfeed').textContent = 'Waiting for 2nd pilot to join room...';
+      showKillFeed('Waiting for 2nd pilot to join room...');
     }
   },
   onMessage: (msg) => {
     if (msg.type === 'state') {
       engine.syncRemotePlayer(msg);
+    } else if (msg.type === 'missile_fire') {
+      engine.syncIncomingMissile(msg);
+    } else if (msg.type === 'missile_end') {
+      engine.removeIncomingMissile(msg);
+    } else if (msg.type === 'flare_deploy') {
+      engine.handleRemoteFlare(msg);
     } else if (msg.type === 'join') {
       if (inParty && activeRoomContext !== 'party') {
         if (!partyMembers.some(m => m.id === msg.player.id)) partyMembers.push(msg.player);
@@ -546,7 +768,7 @@ const network = new NetworkClient({
         renderPartyLobby();
       } else {
         engine.syncRemotePlayer(msg.player);
-        $('hud-killfeed').textContent = `${msg.player.name} joined the airspace`;
+        showKillFeed(`${msg.player.name} joined the airspace`);
       }
     } else if (msg.type === 'leave') {
       partyMembers = partyMembers.filter(m => m.id !== msg.id);
@@ -613,9 +835,9 @@ const network = new NetworkClient({
     } else if (msg.type === 'kill') {
       engine.scores = msg.scores || engine.scores;
       if (msg.players) msg.players.forEach(p => { if (p.id !== network.playerId) engine.syncRemotePlayer(p); });
-      $('hud-killfeed').textContent = `${msg.killer} downed ${msg.victim}`;
+      showKillFeed(`${msg.killer} downed ${msg.victim}`);
     } else if (msg.type === 'waiting_opponent') {
-      $('hud-killfeed').textContent = 'Opponent left — waiting for challenger...';
+      showKillFeed('Opponent left — waiting for challenger...');
     } else if (msg.type === 'round_over') {
       showResultsPanel({
         title: 'Round Complete',
@@ -630,7 +852,7 @@ const network = new NetworkClient({
       if (msg.players) msg.players.forEach(p => { if (p.id !== network.playerId) engine.syncRemotePlayer(p); });
       const me = msg.players?.find(p => p.id === network.playerId);
       engine.resetRoundPositions(me?.queueIndex || 0, msg.roundEndsAt || 0);
-      $('hud-killfeed').textContent = 'NEW ROUND — Staggered runway takeoff!';
+      showKillFeed('NEW ROUND — Staggered runway takeoff!');
     }
   },
   onDisconnect: () => {
@@ -640,10 +862,13 @@ const network = new NetworkClient({
       return;
     }
     $('party-entry-status').textContent = 'Party connection lost.';
+    if (inParty) $('party-lobby-status').textContent = 'Party connection lost.';
   }
 });
 
-// PARTY HOST / JOIN
+// =========================================================
+// PARTY HOST / JOIN & ONLINE MATCHMAKING
+// =========================================================
 const randomCode = (prefix) => `${prefix}-${Math.floor(100 + Math.random() * 899)}`;
 
 $('btn-party-create').onclick = () => {
@@ -666,7 +891,10 @@ $('btn-party-join').onclick = () => {
   callsign = $('party-name').value.trim() || 'Pilot';
   localStorage.setItem('skybreak_callsign', callsign);
   const code = $('party-code-input').value.trim().toUpperCase();
-  if (!code) { $('party-entry-status').textContent = 'Enter a party code first.'; return; }
+  if (!code) {
+    $('party-entry-status').textContent = 'Enter a party code first.';
+    return;
+  }
   partyMismatchError = false;
   pendingConnectionKind = 'party';
   $('party-entry-status').textContent = `Joining party ${code}...`;
@@ -679,7 +907,6 @@ $('btn-party-join').onclick = () => {
   });
 };
 
-// ONLINE JOIN (AUTO-MATCH OR CUSTOM CODE)
 $('btn-mp-join').onclick = async () => {
   callsign = $('mp-name').value.trim() || 'Pilot';
   localStorage.setItem('skybreak_callsign', callsign);
