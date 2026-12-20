@@ -116,7 +116,14 @@
       <label>
         Map
         <select id="sp-map">
-          <option value="mountain">Mountain Valley</option>
+          <option value="mountain">Alpine Peaks</option>
+          <option value="desert">Red Mesa Canyon</option>
+          <option value="archipelago">Tropical Atoll</option>
+          <option value="volcano">Magma Caldera</option>
+          <option value="tundra">Polar Aurora</option>
+          <option value="skyline">Midnight Skyline</option>
+          <option value="ocean">Storm Fleet</option>
+          <option value="cloudsea">Sky Citadel</option>
         </select>
       </label>
       <label>
@@ -237,7 +244,14 @@
           <label>
             Map
             <select id="party-map">
-              <option value="mountain">Mountain Valley</option>
+              <option value="mountain">Alpine Peaks</option>
+              <option value="desert">Red Mesa Canyon</option>
+              <option value="archipelago">Tropical Atoll</option>
+              <option value="volcano">Magma Caldera</option>
+              <option value="tundra">Polar Aurora</option>
+              <option value="skyline">Midnight Skyline</option>
+              <option value="ocean">Storm Fleet</option>
+              <option value="cloudsea">Sky Citadel</option>
             </select>
           </label>
           <label>
@@ -341,6 +355,7 @@
     <div id="res-details"></div>
     <div id="res-countdown" class="status-line" aria-live="polite"></div>
     <div class="row">
+      <button id="btn-res-play-on" class="btn primary hidden" type="button">Play On</button>
       <button id="btn-res-lobby" class="btn hidden" type="button">Party Lobby</button>
       <button id="btn-res-menu" class="btn primary" type="button">Main Menu</button>
     </div>
@@ -349,6 +364,7 @@
   <!-- IN-GAME HUD -->
   <div id="hud" class="hidden">
     <div id="plane-markers"></div>
+    <div id="offscreen-markers"></div>
     <div id="hud-speedlines" class="speedlines hidden" aria-hidden="true"></div>
     <div id="damage-vignette" class="damage-vignette hidden" aria-hidden="true"></div>
     <div id="missile-vignette" class="missile-vignette hidden" aria-hidden="true"></div>
@@ -421,16 +437,19 @@
   <!-- MOBILE CONTROLS -->
   <div id="mobile-controls" class="mobile-controls hidden">
     <div class="dpad">
-      <button id="mbtn-up" class="mbtn up" data-key="KeyW" type="button">W</button>
-      <button id="mbtn-down" class="mbtn down" data-key="KeyS" type="button">S</button>
-      <button class="mbtn left" data-key="KeyA" type="button">A</button>
-      <button class="mbtn right" data-key="KeyD" type="button">D</button>
+      <button class="mbtn yaw-left" data-key="KeyQ" type="button" aria-label="Yaw Left">Q</button>
+      <button id="mbtn-up" class="mbtn up" data-key="KeyW" type="button" aria-label="Pitch Up">W</button>
+      <button class="mbtn yaw-right" data-key="KeyE" type="button" aria-label="Yaw Right">E</button>
+      <button class="mbtn left" data-key="KeyA" type="button" aria-label="Roll Left">A</button>
+      <button id="mbtn-down" class="mbtn down" data-key="KeyS" type="button" aria-label="Pitch Down">S</button>
+      <button class="mbtn right" data-key="KeyD" type="button" aria-label="Roll Right">D</button>
     </div>
     <div class="actions">
-      <button class="mbtn fire" data-key="Space" type="button">GUN</button>
+      <button class="mbtn fire span-2" data-key="Space" type="button">GUN</button>
       <button class="mbtn danger" data-key="KeyF" type="button">MSL</button>
       <button class="mbtn flare-standby" data-key="KeyX" type="button">FLR</button>
-      <button class="mbtn" data-key="ShiftLeft" type="button">THR</button>
+      <button class="mbtn thr-up" data-key="ShiftLeft" type="button" aria-label="Increase Throttle">THR+</button>
+      <button class="mbtn thr-down" data-key="ControlLeft" type="button" aria-label="Decrease Throttle">THR-</button>
     </div>
   </div>
 
