@@ -159,11 +159,28 @@ const triggerDamageFlash = () => {
   }, 440);
 };
 
+const resetTargetBox = () => {
+  const box = $('target-box');
+  const label = $('target-label');
+  if (box) {
+    box.classList.add('hidden');
+    box.classList.remove('locking', 'locked', 'out-of-range');
+    box.style.setProperty('--lock-p', '0');
+  }
+  if (label) {
+    label.textContent = '';
+    label.style.top = '';
+    label.style.background = '';
+    label.style.color = '';
+  }
+};
+
 const clearCombatOverlays = () => {
   if (damageFlashTimer) {
     clearTimeout(damageFlashTimer);
     damageFlashTimer = null;
   }
+  resetTargetBox();
   $('damage-vignette')?.classList.add('hidden');
   $('hud-speedlines')?.classList.add('hidden');
   $('missile-alert')?.classList.add('hidden');
@@ -384,16 +401,50 @@ engine.onKillFeed = (txt) => showKillFeed(txt);
 
 engine.onLockUpdate = (t) => {
   const box = $('target-box');
-  if (!t) {
-    box.classList.add('hidden');
+  const label = $('target-label');
+  if (!box) return;
+
+  if (!t || !Number.isFinite(t.sx) || !Number.isFinite(t.sy)) {
+    resetTargetBox();
     return;
   }
+
+  const p = Math.max(0, Math.min(1, Number(t.progress) || 0));
+  const pct = Math.round(p * 100);
+  const inRange = t.inRange !== undefined ? Boolean(t.inRange) : Boolean(t.locking || t.locked);
+  const isLocked = Boolean(t.locked);
+  const isLocking = Boolean(t.locking) || (inRange && !isLocked);
+
   box.classList.remove('hidden');
   box.style.left = '0px';
   box.style.top = '0px';
+  // Prevent style.css lockPulse keyframes from overriding inline transform
+  box.style.animation = 'none';
   box.style.transform = `translate3d(${t.sx.toFixed(1)}px, ${t.sy.toFixed(1)}px, 0) translate(-50%, -50%)`;
-  box.classList.toggle('out-of-range', !t.locked);
-  $('target-label').textContent = t.locked ? `LOCKED ${t.dist}m` : `OUT OF RANGE ${t.dist}m`;
+
+  box.classList.toggle('locked', isLocked);
+  box.classList.toggle('locking', isLocking && !isLocked);
+  box.classList.toggle('out-of-range', !inRange);
+  box.style.setProperty('--lock-p', p.toFixed(3));
+
+  if (label) {
+    if (isLocked) {
+      label.textContent = `LOCKED · ${t.dist}m`;
+      label.style.top = '';
+      label.style.background = '';
+      label.style.color = '';
+    } else if (isLocking) {
+      label.textContent = `LOCKING ${pct}% · ${t.dist}m`;
+      label.style.top = 'calc(100% + 12px)';
+      label.style.background = 'rgba(12, 18, 29, 0.88)';
+      label.style.color = '#fde68a';
+    } else {
+      label.textContent = `OUT OF RANGE ${t.dist}m`;
+      label.style.top = '';
+      label.style.background = '';
+      label.style.color = '';
+    }
+  }
 };
 
 engine.onHudUpdate = (s) => {
