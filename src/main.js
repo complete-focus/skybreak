@@ -175,6 +175,14 @@ const clearCombatOverlays = () => {
   }
 };
 
+const setMarkersVisibility = (visible) => {
+  const val = visible ? '' : 'hidden';
+  const pm = $('plane-markers');
+  const om = $('offscreen-markers');
+  if (pm) pm.style.visibility = val;
+  if (om) om.style.visibility = val;
+};
+
 const clearResultsTimer = () => {
   if (resultsCountdownTimer) {
     clearInterval(resultsCountdownTimer);
@@ -230,6 +238,7 @@ const showMenu = (keepParty = false) => {
   partyMismatchError = false;
   engine.stopGame();
   clearCombatOverlays();
+  setMarkersVisibility(false);
   showPanel(null);
   $('hud').classList.add('hidden');
   $('mobile-controls').classList.add('hidden');
@@ -380,8 +389,9 @@ engine.onLockUpdate = (t) => {
     return;
   }
   box.classList.remove('hidden');
-  box.style.left = `${t.sx}px`;
-  box.style.top = `${t.sy}px`;
+  box.style.left = '0px';
+  box.style.top = '0px';
+  box.style.transform = `translate3d(${t.sx.toFixed(1)}px, ${t.sy.toFixed(1)}px, 0) translate(-50%, -50%)`;
   box.classList.toggle('out-of-range', !t.locked);
   $('target-label').textContent = t.locked ? `LOCKED ${t.dist}m` : `OUT OF RANGE ${t.dist}m`;
 };
@@ -474,6 +484,7 @@ function showResultsPanel({ title, winner, scores, leaderboard, summaryHtml = ''
   clearResultsTimer();
   engine.roundOverFrozen = true;
   clearCombatOverlays();
+  setMarkersVisibility(false);
   $('hud').classList.add('hidden');
   $('mobile-controls').classList.add('hidden');
   $('main-menu').classList.add('hidden');
@@ -536,6 +547,7 @@ $('btn-res-lobby').onclick = () => {
 const enterMatchUI = () => {
   clearResultsTimer();
   clearCombatOverlays();
+  setMarkersVisibility(true);
   prevScores = { blue: 0, red: 0 };
   showKillFeed('');
   showPanel(null);
@@ -594,6 +606,7 @@ function openPartyLobby() {
   clearResultsTimer();
   engine.stopGame();
   clearCombatOverlays();
+  setMarkersVisibility(false);
   $('hud').classList.add('hidden');
   $('mobile-controls').classList.add('hidden');
   $('game-canvas').classList.add('hidden');
@@ -834,7 +847,16 @@ const network = new NetworkClient({
       engine.applyIncomingPvPHit(msg.dmg, msg.attackerId, msg.attackerName);
     } else if (msg.type === 'kill') {
       engine.scores = msg.scores || engine.scores;
-      if (msg.players) msg.players.forEach(p => { if (p.id !== network.playerId) engine.syncRemotePlayer(p); });
+      if (Array.isArray(msg.players)) {
+        msg.players.forEach(p => {
+          if (p.id === network.playerId) {
+            if (typeof p.kills === 'number') engine.kills = p.kills;
+            if (typeof p.deaths === 'number') engine.deaths = p.deaths;
+          } else {
+            engine.syncRemotePlayer(p);
+          }
+        });
+      }
       showKillFeed(`${msg.killer} downed ${msg.victim}`);
     } else if (msg.type === 'waiting_opponent') {
       showKillFeed('Opponent left — waiting for challenger...');
@@ -849,10 +871,14 @@ const network = new NetworkClient({
       });
     } else if (msg.type === 'round_reset') {
       enterMatchUI();
-      if (msg.players) msg.players.forEach(p => { if (p.id !== network.playerId) engine.syncRemotePlayer(p); });
+      engine.kills = 0;
+      engine.deaths = 0;
+      if (Array.isArray(msg.players)) {
+        msg.players.forEach(p => { if (p.id !== network.playerId) engine.syncRemotePlayer(p); });
+      }
       const me = msg.players?.find(p => p.id === network.playerId);
       engine.resetRoundPositions(me?.queueIndex || 0, msg.roundEndsAt || 0);
-      showKillFeed('NEW ROUND — Staggered runway takeoff!');
+      showKillFeed('NEW ROUND — Auto takeoff engaged!');
     }
   },
   onDisconnect: () => {
