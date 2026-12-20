@@ -7,11 +7,19 @@ const RUNWAY_LENGTH = 460;
 const RUNWAY_WIDTH = 34;
 const WATER_LEVEL = 4;
 const WORLD_SIZE = 4400;
-const MISSILE_LOCK_RANGE = 1150;
-const MISSILE_LOCK_ANGLE = Math.cos(THREE.MathUtils.degToRad(26));
+
+// Missile lock tuning: easier & stickier without feeling instant/free
+const MISSILE_LOCK_RANGE = 1480;
+const MISSILE_DETECT_RANGE = 2050;
+const MISSILE_LOCK_ANGLE = Math.cos(THREE.MathUtils.degToRad(38)); // Acquire cone ±38°
+const MISSILE_HOLD_ANGLE = Math.cos(THREE.MathUtils.degToRad(48)); // Maintain cone ±48°
+const MISSILE_LOCK_TIME_EDGE = 0.58;   // Acquisition time at edge/long range
+const MISSILE_LOCK_TIME_CENTER = 0.18; // Snappy acquisition dead-center
+const MISSILE_LOCK_GRACE = 0.65;       // Seconds before lock drops on brief slip
+
 const FLARE_DECOY_RANGE = 650;
 const MAX_FLARES = 4;
-const RING_REPAIR_FRAC = 0.30; // Restore 30% max HP per ring (not full HP)
+const RING_REPAIR_FRAC = 0.30; // Restore 30% max HP per ring
 
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
@@ -153,6 +161,43 @@ function injectMarkerStyles() {
     #target-box {
       transition: none !important;
       will-change: transform;
+      --lock-p: 0;
+    }
+
+    #target-box.locking {
+      border-color: #fbbf24 !important;
+      border-style: dashed !important;
+      box-shadow: 0 0 12px rgba(251, 191, 36, 0.45) !important;
+    }
+
+    #target-box.locking #target-label {
+      color: #fde68a !important;
+    }
+
+    #target-box.locking::after {
+      content: '';
+      position: absolute;
+      left: 0;
+      bottom: -8px;
+      width: 100%;
+      height: 3px;
+      background: linear-gradient(
+        to right,
+        #fbbf24 calc(var(--lock-p, 0) * 100%),
+        rgba(255, 255, 255, 0.18) calc(var(--lock-p, 0) * 100%)
+      );
+      border-radius: 2px;
+      pointer-events: none;
+    }
+
+    #target-box.locked {
+      border-color: #ef4444 !important;
+      border-style: solid !important;
+      box-shadow: 0 0 16px rgba(239, 68, 68, 0.72) !important;
+    }
+
+    #target-box.locked #target-label {
+      color: #fca5a5 !important;
     }
   `;
   document.head.appendChild(style);
@@ -468,8 +513,14 @@ export class GameEngine {
     this.respawnTimer = 0;
     this.lastAttackerId = null;
     this.lastAttackerName = '';
+
+    // Progressive sticky lock-on state
     this.lockedTarget = null;
+    this.lockTargetId = null;
+    this.lockProgress = 0;
+    this.lockGraceTimer = 0;
     this.prevLockedId = null;
+
     this.camMode = 0; // 0: chase, 1: close, 2: cockpit
     this.camShake = 0;
     this.camPosSmooth = new THREE.Vector3();
@@ -569,6 +620,14 @@ export class GameEngine {
     if (this.arrowContainer) this.arrowContainer.innerHTML = '';
   }
 
+  _resetLockState() {
+    this.lockedTarget = null;
+    this.lockTargetId = null;
+    this.lockProgress = 0;
+    this.lockGraceTimer = 0;
+    this.prevLockedId = null;
+  }
+
   // =========================================================
   // SETTINGS & LIFECYCLE
   // =========================================================
@@ -652,8 +711,7 @@ export class GameEngine {
     this.vipEntity = null;
     this.player = null;
     this.showcaseJet = null;
-    this.lockedTarget = null;
-    this.prevLockedId = null;
+    this._resetLockState();
     this.autoTakeoff = false;
     this.autoTakeoffTimer = 0;
     this.autoTakeoffGearDone = false;
@@ -1157,7 +1215,6 @@ export class GameEngine {
       this._spawnVIP();
     }
 
-    // Snap chase camera cleanly behind player's runway heading
     const q = this.player.mesh.quaternion;
     this.camPosSmooth.copy(this.player.mesh.position).add(new THREE.Vector3(0, 6.4, 22.5).applyQuaternion(q));
     this.camLookSmooth.copy(this.player.mesh.position).add(new THREE.Vector3(0, 1.2, -32).applyQuaternion(q));
@@ -1197,7 +1254,6 @@ export class GameEngine {
     const gear = this.player.mesh.getObjectByName('gear');
     if (gear) gear.visible = true;
 
-    // Engage smooth automated runway takeoff
     this.autoTakeoff = true;
     this.autoTakeoffTimer = 0;
     this.autoTakeoffHeading = heading;
@@ -1213,6 +1269,7 @@ export class GameEngine {
     this.player.mesh.visible = true;
     this.lastAttackerId = null;
     this.lastAttackerName = '';
+    this._resetLockState();
 
     this._setStatus('AUTO TAKEOFF ENGAGED', 1.8);
   }
@@ -1234,6 +1291,10 @@ export class GameEngine {
       }
       arr.length = 0;
     }
+  }
+
+  _aiMaxFlares() {
+    return this.difficulty === 'easy' ? 1 : this.difficulty === 'hard' ? 3 : 2;
   }
 
   _spawnModeAI() {
@@ -1287,9 +1348,19 @@ export class GameEngine {
       gunCd: 0.8 + Math.random(),
       missileCd: 6 + Math.random() * 6,
       flareCd: 0,
-      flares: 2,
+      flares: this._aiMaxFlares(),
       respawnTimer: 0,
       smokeAccum: 0,
+      // Tactical state machine fields
+      state: 'chase', // 'chase' | 'extend' | 'break_turn' | 'defensive_jink' | 'evade_missile'
+      stateTimer: 0,
+      stateDuration: 5.5,
+      maxChaseTime: 5.0 + Math.random() * 2.5,
+      evadeSide: Math.random() > 0.5 ? 1 : -1,
+      evadePitchBias: (Math.random() - 0.5) * 0.45,
+      phase: Math.random() * Math.PI * 2,
+      justHitTimer: 0,
+      bankRoll: 0,
       isRemote: false,
       isAI: true
     };
@@ -1479,6 +1550,7 @@ export class GameEngine {
       const matchesTarget = msg.playerId && m.targetId === msg.playerId && pos && m.mesh.position.distanceTo(pos) < FLARE_DECOY_RANGE;
       if (matchesId || matchesTarget) {
         m.decoyed = true;
+        m.decoyFlare = decoyFlare;
         m.decoyPos = decoyFlare ? decoyFlare.mesh.position.clone() : (pos ? pos.clone() : null);
         if (m.ownerId === (this.network?.playerId || 'player')) {
           this.onKillFeed?.(`${msg.playerName || 'Target'} flared off your missile!`);
@@ -1533,12 +1605,12 @@ export class GameEngine {
     if (!this.player || !this.playerAlive || this.roundOverFrozen) return;
     if (this.missileCooldown > 0 || this.ammoMissiles <= 0) return;
     if (!this.lockedTarget || !this.lockedTarget.locked) {
-      this._setStatus('NO MISSILE LOCK', 1.1);
+      this._setStatus(this.lockedTarget?.locking ? 'ACQUIRING LOCK...' : 'NO MISSILE LOCK', 1.0);
       return;
     }
 
     this.ammoMissiles--;
-    this.missileCooldown = 0.9;
+    this.missileCooldown = 0.85;
     this.camShake = Math.min(1.5, this.camShake + 0.42);
     this.audio?.playMissile?.();
 
@@ -1546,7 +1618,7 @@ export class GameEngine {
     const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(q).normalize();
     const side = ((this.ammoMissiles % 2) === 0 ? -1 : 1) * 2.4;
     const origin = this.player.mesh.position.clone().add(new THREE.Vector3(side, -0.65, -1.8).applyQuaternion(q));
-    const speed = Math.max(365, (this.player.spec.maxSpeed || 240) + 150);
+    const speed = Math.max(390, (this.player.spec.maxSpeed || 240) + 170);
 
     const myId = this.network?.playerId || 'player';
     const missileId = `${myId}-${Date.now()}-${++this.missileSeq}`;
@@ -1602,6 +1674,7 @@ export class GameEngine {
       if (!m.targetIsPlayer || m.decoyed) continue;
       if (m.mesh.position.distanceTo(basePos) <= FLARE_DECOY_RANGE) {
         m.decoyed = true;
+        m.decoyFlare = decoyFlare;
         m.decoyPos = decoyFlare ? decoyFlare.mesh.position.clone() : basePos.clone();
         if (m.isRemoteVisual && m.missileId) {
           deflectedRemoteIds.push(m.missileId);
@@ -1682,11 +1755,13 @@ export class GameEngine {
       targetIsPlayer,
       isRemoteVisual,
       decoyed: false,
+      decoyFlare: null,
       decoyPos: null,
+      aiReacted: false,
       vel: dir.clone().multiplyScalar(speed),
       speed,
       dmg: 62,
-      life: 8.5,
+      life: 9.0,
       smokeAccum: 0,
       mesh: grp
     };
@@ -1824,7 +1899,7 @@ export class GameEngine {
 
     if (!this.roundOverFrozen) {
       this._updatePlayer(dt);
-      this._updateAI(dt);
+      this._updateAI(dt, tNow);
       this._updateVIP(dt);
       this._updateCheckpoints(dt);
     }
@@ -1834,13 +1909,11 @@ export class GameEngine {
     this._updateFlares(dt);
     this._updateSmokeAndExplosions(dt);
 
-    // Update camera FIRST, then sync world matrices so lock box, nametags & arrows are locked 1:1 to every rendered frame
     this._updateCamera(dt);
     this.camera.updateMatrixWorld();
-    this._updateLockOn();
+    this._updateLockOn(dt);
     this._renderPlaneMarkers();
 
-    // Network position sync (20 Hz)
     if (this.isMultiplayer && this.network?.connected && this.player) {
       this.netSyncAccum += dt;
       if (this.netSyncAccum >= 0.05) {
@@ -1849,7 +1922,6 @@ export class GameEngine {
       }
     }
 
-    // HUD text + radar update (~20 Hz)
     this.hudAccum += dt;
     if (this.hudAccum >= 0.05) {
       this.hudAccum = 0;
@@ -1899,7 +1971,6 @@ export class GameEngine {
     const maxSpd = this.player.spec.maxSpeed || 245;
     const mesh = this.player.mesh;
 
-    // Auto takeoff sequence: runway roll -> smooth nose-up climb -> gear retract -> hand off control
     if (this.autoTakeoff) {
       this.autoTakeoffTimer += dt;
       this.player.throttle = THREE.MathUtils.lerp(this.player.throttle, 0.96, Math.min(1, dt * 1.6));
@@ -1945,7 +2016,6 @@ export class GameEngine {
         }
       }
     } else {
-      // Standard manual flight physics
       const turnRate = this.player.spec.turn || 1.9;
       const targetPitch = (pitchUpKey ? 1 : 0) - (pitchDownKey ? 1 : 0);
       const targetRoll = (rollLeft ? 1 : 0) - (rollRight ? 1 : 0);
@@ -2009,7 +2079,6 @@ export class GameEngine {
       }
     }
 
-    // Afterburner flame flicker & exhaust light
     if (this.player.afterburner) {
       const flick = 0.85 + Math.random() * 0.35;
       const s = 0.45 + this.player.throttle * 1.15;
@@ -2020,7 +2089,6 @@ export class GameEngine {
       this.player.exhaustLight.intensity = this.player.throttle > 0.65 ? (this.player.throttle - 0.5) * 3.5 : 0;
     }
 
-    // Wingtip contrails + low-HP damage smoke
     this.contrailAccum += dt;
     if (this.contrailAccum >= 0.055) {
       this.contrailAccum = 0;
@@ -2053,6 +2121,7 @@ export class GameEngine {
     this.deaths++;
     this.respawnTimer = 3.0;
     this.player.mesh.visible = false;
+    this._resetLockState();
     this.spawnExplosion(this.player.mesh.position, 1.75);
     this.audio?.updateEngine?.(0, 0);
 
@@ -2072,8 +2141,29 @@ export class GameEngine {
     this._setStatus('SHOT DOWN — Respawning...', 2.8);
   }
 
-  _updateAI(dt) {
-    const aggro = this.difficulty === 'easy' ? 0.65 : this.difficulty === 'hard' ? 1.25 : 0.95;
+  // =========================================================
+  // TACTICAL DEFENSIVE AI (chase / extend / break_turn / jink / evade_missile)
+  // =========================================================
+  _enterAIState(ai, nextState, duration) {
+    ai.state = nextState;
+    ai.stateTimer = 0;
+    ai.stateDuration = duration;
+    if (nextState === 'break_turn' || nextState === 'evade_missile' || nextState === 'extend') {
+      ai.evadeSide = Math.random() > 0.5 ? 1 : -1;
+      ai.evadePitchBias = (Math.random() - 0.5) * 0.5;
+    }
+    if (nextState === 'chase') {
+      ai.maxChaseTime = 4.6 + Math.random() * 2.8;
+    }
+  }
+
+  _updateAI(dt, tNow) {
+    const aggro = this.difficulty === 'easy' ? 0.68 : this.difficulty === 'hard' ? 1.24 : 0.96;
+    const flareChance = this.difficulty === 'easy' ? 0.35 : this.difficulty === 'hard' ? 0.75 : 0.55;
+    const flareRange = this.difficulty === 'easy' ? 350 : this.difficulty === 'hard' ? 490 : 420;
+    const flareCdDur = this.difficulty === 'easy' ? 8.5 : this.difficulty === 'hard' ? 4.2 : 5.8;
+    const breakReactionChance = this.difficulty === 'easy' ? 0.35 : this.difficulty === 'hard' ? 0.85 : 0.62;
+    const worldUp = new THREE.Vector3(0, 1, 0);
 
     for (const ai of this.aiEntities) {
       if (!ai.alive) {
@@ -2083,12 +2173,22 @@ export class GameEngine {
           ai.mesh.position.set((Math.random() - 0.5) * 480, 175 + Math.random() * 60, z);
           ai.hp = ai.maxHp;
           ai.alive = true;
-          ai.flares = 2;
+          ai.flares = this._aiMaxFlares();
+          ai.flareCd = 0;
+          ai.justHitTimer = 0;
+          this._enterAIState(ai, 'chase', 6.0);
           ai.mesh.visible = true;
         }
         continue;
       }
 
+      ai.stateTimer += dt;
+      ai.gunCd -= dt;
+      ai.missileCd -= dt;
+      if (ai.flareCd > 0) ai.flareCd -= dt;
+      if (ai.justHitTimer > 0) ai.justHitTimer -= dt;
+
+      // Pick primary combat target
       let targetPos = null;
       let targetIsPlayer = false;
       let targetRef = null;
@@ -2101,33 +2201,253 @@ export class GameEngine {
       } else {
         if (this.playerAlive && ai.team !== this.team) {
           const d = ai.mesh.position.distanceTo(this.player.mesh.position);
-          if (d < bestDist) { bestDist = d; targetPos = this.player.mesh.position; targetIsPlayer = true; targetRef = this.player; }
+          if (d < bestDist) {
+            bestDist = d;
+            targetPos = this.player.mesh.position;
+            targetIsPlayer = true;
+            targetRef = this.player;
+          }
         }
         for (const other of this.aiEntities) {
           if (!other.alive || other.team === ai.team || other === ai) continue;
           const d = ai.mesh.position.distanceTo(other.mesh.position);
-          if (d < bestDist) { bestDist = d; targetPos = other.mesh.position; targetIsPlayer = false; targetRef = other; }
+          if (d < bestDist) {
+            bestDist = d;
+            targetPos = other.mesh.position;
+            targetIsPlayer = false;
+            targetRef = other;
+          }
         }
       }
 
-      const desired = targetPos ? targetPos.clone().sub(ai.mesh.position) : new THREE.Vector3(-ai.mesh.position.x, 180 - ai.mesh.position.y, -ai.mesh.position.z);
-      const groundY = Math.max(WATER_LEVEL, this.getGroundHeight(ai.mesh.position.x, ai.mesh.position.z));
-      if (ai.mesh.position.y < groundY + 62) {
-        desired.y = Math.max(desired.y, 120);
+      // Check closest active missile targeting this AI
+      let incomingMsl = null;
+      let incomingMslDist = Infinity;
+      for (const m of this.missiles) {
+        if (m.decoyed || m.target !== ai || m.isRemoteVisual) continue;
+        const d = m.mesh.position.distanceTo(ai.mesh.position);
+        if (d < incomingMslDist) {
+          incomingMslDist = d;
+          incomingMsl = m;
+        }
       }
-      if (desired.lengthSq() > 1) desired.normalize();
 
-      const lookMat = new THREE.Matrix4().lookAt(ai.mesh.position, ai.mesh.position.clone().add(desired), new THREE.Vector3(0, 1, 0));
+      const aiFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(ai.mesh.quaternion).normalize();
+      const toTarget = targetPos
+        ? targetPos.clone().sub(ai.mesh.position).normalize()
+        : new THREE.Vector3(-ai.mesh.position.x, 180 - ai.mesh.position.y, -ai.mesh.position.z).normalize();
+
+      // Assess whether a hostile is lining up shots or locking onto this AI
+      let underNoseThreat = false;
+      let threatFromBehind = false;
+      let threatDir = toTarget;
+      let threatDist = bestDist;
+
+      if (targetRef?.mesh && targetRef !== this.vipEntity) {
+        const enemyFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(targetRef.mesh.quaternion).normalize();
+        const targetToAi = toTarget.clone().negate();
+        const enemyNoseOn = enemyFwd.dot(targetToAi) > 0.72; // Within ~44° of AI
+        const behindMe = aiFwd.dot(toTarget) < 0.25;         // Enemy abeam or behind
+        if (enemyNoseOn && bestDist < 1050) {
+          underNoseThreat = true;
+          threatFromBehind = behindMe;
+          threatDir = toTarget;
+          threatDist = bestDist;
+        }
+      }
+
+      const playerLockingMe =
+        ai.team !== this.team &&
+        this.lockTargetId === ai.id &&
+        this.lockProgress > 0.45 &&
+        this.playerAlive;
+
+      if (playerLockingMe) {
+        underNoseThreat = true;
+        threatDist = ai.mesh.position.distanceTo(this.player.mesh.position);
+        threatDir = this.player.mesh.position.clone().sub(ai.mesh.position).normalize();
+      }
+
+      // ---------------------------------------------------------
+      // State Transitions
+      // ---------------------------------------------------------
+      if (incomingMsl) {
+        if (ai.state !== 'evade_missile') {
+          this._enterAIState(ai, 'evade_missile', 2.4);
+        }
+        // One flare decision per missile (keeps flares counterable & rewarding)
+        if (!incomingMsl.aiReacted && incomingMslDist >= 150 && incomingMslDist <= flareRange) {
+          incomingMsl.aiReacted = true;
+          if (ai.flares > 0 && ai.flareCd <= 0 && Math.random() < flareChance) {
+            ai.flares--;
+            ai.flareCd = flareCdDur;
+            const q = ai.mesh.quaternion;
+            let decoyFlare = null;
+            for (let k = 0; k < 5; k++) {
+              const side = (k % 2 === 0 ? -1 : 1) * (14 + Math.random() * 16);
+              const vel = new THREE.Vector3(side, -10 - Math.random() * 14, 22 + Math.random() * 14).applyQuaternion(q);
+              const f = this._spawnFlarePuff(ai.mesh.position.clone(), vel);
+              if (!decoyFlare) decoyFlare = f;
+            }
+            incomingMsl.decoyed = true;
+            incomingMsl.decoyFlare = decoyFlare;
+            incomingMsl.decoyPos = decoyFlare ? decoyFlare.mesh.position.clone() : ai.mesh.position.clone();
+            this.onKillFeed?.(`${ai.name} deployed flares!`);
+          }
+        }
+      } else if (ai.state === 'evade_missile') {
+        if (ai.stateTimer > 0.9) {
+          this._enterAIState(ai, 'extend', 2.2 + Math.random() * 1.1);
+        }
+      } else if (ai.state === 'chase') {
+        const passedTarget = bestDist < 205 && aiFwd.dot(toTarget) < 0.15;
+        const damagedUnderFire = ai.justHitTimer > 0 && bestDist < 850;
+
+        if (damagedUnderFire) {
+          this._enterAIState(ai, ai.hp < ai.maxHp * 0.6 ? 'defensive_jink' : 'break_turn', 1.8 + Math.random() * 1.0);
+        } else if (passedTarget) {
+          // Separation pass: fly past & re-angle instead of instant 180° nose glue
+          this._enterAIState(ai, 'extend', 2.4 + Math.random() * 1.4);
+        } else if (
+          underNoseThreat &&
+          (threatFromBehind || playerLockingMe || ai.hp < ai.maxHp * 0.65) &&
+          ai.stateTimer > 1.1 &&
+          Math.random() < breakReactionChance * dt * 2.4
+        ) {
+          this._enterAIState(ai, 'break_turn', 2.0 + Math.random() * 1.1);
+        } else if (ai.stateTimer > ai.maxChaseTime && !(this.spMode === 'escort' && targetRef === this.vipEntity)) {
+          // Prevent endless tail-chasing: briefly break off and reposition
+          this._enterAIState(ai, 'extend', 2.3 + Math.random() * 1.2);
+        }
+      } else if (ai.state === 'break_turn') {
+        if (ai.justHitTimer > 1.1 && ai.hp < ai.maxHp * 0.55) {
+          this._enterAIState(ai, 'defensive_jink', 2.0 + Math.random() * 0.8);
+        } else if (ai.stateTimer >= ai.stateDuration || (!underNoseThreat && ai.stateTimer > 1.4)) {
+          this._enterAIState(ai, threatDist < 540 ? 'extend' : 'chase', threatDist < 540 ? 2.4 : 5.5);
+        }
+      } else if (ai.state === 'defensive_jink') {
+        if (ai.stateTimer >= ai.stateDuration || bestDist > 920) {
+          this._enterAIState(ai, bestDist < 580 ? 'extend' : 'chase', 2.4);
+        }
+      } else if (ai.state === 'extend') {
+        if (ai.justHitTimer > 1.1 && bestDist < 720) {
+          this._enterAIState(ai, 'defensive_jink', 1.8 + Math.random() * 0.9);
+        } else if (ai.stateTimer >= ai.stateDuration || bestDist > 760) {
+          this._enterAIState(ai, 'chase', 5.8);
+        }
+      }
+
+      // ---------------------------------------------------------
+      // Desired Flight Vector & Speed per State
+      // ---------------------------------------------------------
+      let desired = toTarget.clone();
+      let speedMul = 0.64 + aggro * 0.14;
+      let turnMul = 1.0 + aggro * 0.65;
+      let wantBank = 0;
+
+      if (ai.state === 'chase') {
+        // Mild lead pursuit for smoother, more natural gun runs
+        if (targetRef?.mesh && bestDist > 160 && bestDist < 850) {
+          const tFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(targetRef.mesh.quaternion).normalize();
+          const tSpeed = targetRef.speed || 150;
+          const leadPt = targetPos.clone().addScaledVector(tFwd, Math.min(1.0, bestDist / 480) * tSpeed * 0.35);
+          desired.copy(leadPt).sub(ai.mesh.position).normalize();
+        }
+        // Slight ease when tight behind target so it doesn't ram
+        if (bestDist < 220) speedMul *= 0.88;
+      } else if (ai.state === 'extend') {
+        const away = threatDir.clone().negate();
+        away.y = 0.16 + ai.evadePitchBias * 0.35;
+        away.normalize();
+        const lateral = new THREE.Vector3().crossVectors(away, worldUp);
+        if (lateral.lengthSq() < 0.01) lateral.set(1, 0, 0);
+        lateral.normalize().multiplyScalar(ai.evadeSide * 0.42);
+        desired.copy(away).add(lateral).normalize();
+        speedMul = 0.86 + aggro * 0.1; // Accelerate out cleanly
+        turnMul = 1.2 + aggro * 0.35;
+        wantBank = ai.evadeSide * 0.38;
+      } else if (ai.state === 'break_turn') {
+        const perp = new THREE.Vector3().crossVectors(threatDir, worldUp);
+        if (perp.lengthSq() < 0.01) perp.set(1, 0, 0);
+        perp.normalize().multiplyScalar(ai.evadeSide);
+        perp.y = ai.evadePitchBias * 0.55;
+        // Periodically blend slightly away to create a sweeping defensive arc
+        desired.copy(perp).addScaledVector(threatDir, -0.32).normalize();
+        speedMul = 0.78 + aggro * 0.08;
+        turnMul = 1.35 + aggro * 0.52;
+        wantBank = ai.evadeSide * 0.85;
+      } else if (ai.state === 'defensive_jink') {
+        const away = threatDir.clone().negate();
+        const sideAxis = new THREE.Vector3().crossVectors(away, worldUp);
+        if (sideAxis.lengthSq() < 0.01) sideAxis.set(1, 0, 0);
+        sideAxis.normalize();
+        const weave = Math.sin(tNow * 3.1 + ai.phase);
+        desired.copy(away).addScaledVector(sideAxis, weave * 0.92);
+        desired.y = Math.cos(tNow * 2.1 + ai.phase) * 0.36;
+        desired.normalize();
+        speedMul = 0.82 + aggro * 0.08;
+        turnMul = 1.3 + aggro * 0.48;
+        wantBank = weave * 0.75;
+      } else if (ai.state === 'evade_missile' && incomingMsl) {
+        const mDir = incomingMsl.vel.clone().normalize();
+        const perp = new THREE.Vector3().crossVectors(mDir, worldUp);
+        if (perp.lengthSq() < 0.01) perp.set(1, 0, 0);
+        perp.normalize().multiplyScalar(ai.evadeSide);
+        perp.y = ai.evadePitchBias * 0.65 - 0.18;
+        desired.copy(perp).normalize();
+        speedMul = 0.9;
+        turnMul = 1.55 + aggro * 0.55;
+        wantBank = ai.evadeSide * 0.95;
+      }
+
+      // Look-ahead terrain avoidance & ceiling/boundary clamp
+      const groundY = Math.max(WATER_LEVEL, this.getGroundHeight(ai.mesh.position.x, ai.mesh.position.z));
+      const aheadY = Math.max(WATER_LEVEL, this.getGroundHeight(ai.mesh.position.x + aiFwd.x * 105, ai.mesh.position.z + aiFwd.z * 105));
+      const safeFloor = Math.max(groundY, aheadY) + 68;
+      if (ai.mesh.position.y < safeFloor) {
+        desired.y = Math.max(desired.y, 0.88);
+        desired.normalize();
+      } else if (ai.mesh.position.y > 680) {
+        desired.y = Math.min(desired.y, -0.35);
+        desired.normalize();
+      }
+
+      const hDist = Math.hypot(ai.mesh.position.x, ai.mesh.position.z);
+      if (hDist > 1520) {
+        const toCenter = new THREE.Vector3(-ai.mesh.position.x, Math.max(0, 220 - ai.mesh.position.y), -ai.mesh.position.z).normalize();
+        desired.lerp(toCenter, 0.78).normalize();
+      }
+
+      // Visual banking roll into turns
+      const sideRight = new THREE.Vector3().crossVectors(aiFwd, worldUp).normalize();
+      const naturalTurnSign = sideRight.lengthSq() > 0.01 ? THREE.MathUtils.clamp(desired.dot(sideRight) * 2.2, -1, 1) : 0;
+      const targetBank = Math.abs(wantBank) > 0.1 ? wantBank : naturalTurnSign * 0.65;
+      ai.bankRoll = THREE.MathUtils.lerp(ai.bankRoll || 0, targetBank, Math.min(1, dt * 4.5));
+
+      let upVec = worldUp.clone();
+      if (Math.abs(desired.dot(upVec)) > 0.95) {
+        upVec.set(1, 0, 0);
+      } else {
+        const bankAxis = new THREE.Vector3().crossVectors(desired, upVec).normalize();
+        upVec.addScaledVector(bankAxis, ai.bankRoll * 0.9).normalize();
+      }
+
+      const lookMat = new THREE.Matrix4().lookAt(
+        ai.mesh.position,
+        ai.mesh.position.clone().add(desired),
+        upVec
+      );
       _q1.setFromRotationMatrix(lookMat);
-      ai.mesh.quaternion.slerp(_q1, Math.min(1, dt * (1.2 + aggro * 0.75)));
+      ai.mesh.quaternion.slerp(_q1, Math.min(1, dt * Math.min(2.55, turnMul)));
 
-      const fwd = _v1.set(0, 0, -1).applyQuaternion(ai.mesh.quaternion).normalize();
-      ai.speed = THREE.MathUtils.lerp(ai.speed, (ai.spec.maxSpeed || 210) * (0.64 + aggro * 0.14), dt * 1.4);
-      ai.mesh.position.addScaledVector(fwd, ai.speed * dt);
+      const movedFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(ai.mesh.quaternion).normalize();
+      const targetSpd = (ai.spec.maxSpeed || 210) * speedMul;
+      ai.speed = THREE.MathUtils.lerp(ai.speed, targetSpd, Math.min(1, dt * 1.65));
+      ai.mesh.position.addScaledVector(movedFwd, ai.speed * dt);
       if (ai.mesh.position.y < groundY + 20) ai.mesh.position.y = groundY + 20;
 
       if (ai.afterburner) {
-        ai.afterburner.scale.setScalar(0.8 + Math.random() * 0.25);
+        ai.afterburner.scale.setScalar((speedMul > 0.8 ? 1.05 : 0.78) + Math.random() * 0.25);
       }
 
       if (ai.hp < ai.maxHp * 0.5) {
@@ -2138,19 +2458,17 @@ export class GameEngine {
         }
       }
 
-      ai.gunCd -= dt;
-      ai.missileCd -= dt;
-      if (ai.flareCd > 0) ai.flareCd -= dt;
-
-      if (targetRef && desired.dot(fwd) > 0.91 && bestDist < 620 && ai.gunCd <= 0) {
-        ai.gunCd = 0.24 / aggro;
-        const origin = ai.mesh.position.clone().add(fwd.clone().multiplyScalar(6));
-        this._spawnBullet(origin, fwd, 460, ai.id, ai.team, Math.round(7 * aggro), false);
+      // Weapons fire mostly in offensive chase state (or opportunistic snapshot)
+      const canShoot = ai.state === 'chase' || (ai.state === 'extend' && bestDist < 420);
+      if (canShoot && targetRef && toTarget.dot(movedFwd) > 0.91 && bestDist < 620 && ai.gunCd <= 0) {
+        ai.gunCd = 0.26 / aggro;
+        const origin = ai.mesh.position.clone().add(movedFwd.clone().multiplyScalar(6));
+        this._spawnBullet(origin, movedFwd, 460, ai.id, ai.team, Math.round(7 * aggro), false);
       }
 
-      if (targetRef && desired.dot(fwd) > 0.94 && bestDist < 880 && bestDist > 160 && ai.missileCd <= 0) {
-        ai.missileCd = (11.5 - aggro * 2.5) + Math.random() * 4;
-        const origin = ai.mesh.position.clone().add(fwd.clone().multiplyScalar(5));
+      if (ai.state === 'chase' && targetRef && toTarget.dot(movedFwd) > 0.94 && bestDist < 880 && bestDist > 180 && ai.missileCd <= 0) {
+        ai.missileCd = (12.0 - aggro * 2.5) + Math.random() * 4;
+        const origin = ai.mesh.position.clone().add(movedFwd.clone().multiplyScalar(5));
         this._createMissileMesh({
           missileId: `ai-${ai.id}-${Date.now()}`,
           ownerId: ai.id,
@@ -2160,7 +2478,7 @@ export class GameEngine {
           targetIsPlayer,
           isRemoteVisual: false,
           origin,
-          dir: fwd,
+          dir: movedFwd,
           speed: 315
         });
         if (targetIsPlayer) {
@@ -2304,18 +2622,31 @@ export class GameEngine {
       }
 
       let goal = null;
-      if (m.decoyed && m.decoyPos) {
+      let isFromPlayer = m.ownerId === (this.network?.playerId || 'player');
+
+      if (m.decoyed) {
+        if (m.decoyFlare && m.decoyFlare.life > 0 && m.decoyFlare.mesh) {
+          m.decoyPos = m.decoyFlare.mesh.position.clone();
+        }
         goal = m.decoyPos;
       } else if (m.targetIsPlayer && this.playerAlive) {
         goal = this.player.mesh.position;
       } else if (m.target?.mesh && m.target.alive !== false) {
         goal = m.target.mesh.position;
+        // Partial lead prediction for player missiles on crossing shots
+        if (isFromPlayer && m.target.speed) {
+          const dist = goal.distanceTo(m.mesh.position);
+          const tti = Math.min(1.5, dist / Math.max(120, m.speed));
+          const tFwd = _v1.set(0, 0, -1).applyQuaternion(m.target.mesh.quaternion).normalize();
+          goal = goal.clone().addScaledVector(tFwd, m.target.speed * tti * 0.42);
+        }
       }
 
       if (goal) {
         const toGoal = _v2.copy(goal).sub(m.mesh.position).normalize();
         const curDir = _v3.copy(m.vel).normalize();
-        curDir.lerp(toGoal, Math.min(1, dt * (m.decoyed ? 7.5 : 4.2))).normalize();
+        const steerRate = m.decoyed ? 7.5 : isFromPlayer ? 5.1 : 3.9;
+        curDir.lerp(toGoal, Math.min(1, dt * steerRate)).normalize();
         m.vel.copy(curDir).multiplyScalar(m.speed);
         m.mesh.lookAt(m.mesh.position.clone().add(curDir));
       }
@@ -2325,7 +2656,7 @@ export class GameEngine {
       let remove = m.life <= 0 || m.mesh.position.y < this.getGroundHeight(m.mesh.position.x, m.mesh.position.z);
       let exploded = false;
 
-      if (m.decoyed && m.decoyPos && m.mesh.position.distanceTo(m.decoyPos) < 18) {
+      if (m.decoyed && m.decoyPos && m.mesh.position.distanceTo(m.decoyPos) < 20) {
         remove = true;
         exploded = true;
       }
@@ -2335,15 +2666,15 @@ export class GameEngine {
           this.applyIncomingPvPHit(m.dmg, m.ownerId, 'Enemy Missile');
           remove = true;
           exploded = true;
-        } else if (m.target?.isAI && m.target.alive && m.mesh.position.distanceTo(m.target.mesh.position) < 14) {
-          this._damageAI(m.target, m.dmg, m.ownerId === (this.network?.playerId || 'player'));
+        } else if (m.target?.isAI && m.target.alive && m.mesh.position.distanceTo(m.target.mesh.position) < 15.5) {
+          this._damageAI(m.target, m.dmg, isFromPlayer);
           remove = true;
           exploded = true;
         } else if (m.target?.isVIP && m.target.alive && m.mesh.position.distanceTo(m.target.mesh.position) < 18) {
           m.target.hp -= m.dmg;
           remove = true;
           exploded = true;
-        } else if (m.target?.isRemote && this.isMultiplayer && this.network?.connected && m.target.alive && m.mesh.position.distanceTo(m.target.mesh.position) < 16) {
+        } else if (m.target?.isRemote && this.isMultiplayer && this.network?.connected && m.target.alive && m.mesh.position.distanceTo(m.target.mesh.position) < 16.5) {
           this.network.sendEvent({ type: 'hit', targetId: m.target.id, dmg: m.dmg });
           this.network.sendEvent({ type: 'missile_end', missileId: m.missileId, targetId: m.target.id, exploded: true });
           remove = true;
@@ -2419,6 +2750,7 @@ export class GameEngine {
   _damageAI(ai, dmg, byPlayer) {
     if (!ai.alive) return;
     ai.hp -= dmg;
+    ai.justHitTimer = 1.65;
     if (byPlayer) this.audio?.playTone?.(1080, 0.035, 'triangle', 0.08, 0);
     if (ai.hp <= 0) {
       ai.alive = false;
@@ -2480,11 +2812,11 @@ export class GameEngine {
   }
 
   // =========================================================
-  // LOCK-ON, CAMERA, HUD, RADAR, SMOOTH NAMETAGS & OFF-SCREEN ARROWS
+  // PROGRESSIVE STICKY LOCK-ON (wider acquire, hold cone, grace timer)
   // =========================================================
-  _updateLockOn() {
+  _updateLockOn(dt) {
     if (!this.player || !this.playerAlive) {
-      this.lockedTarget = null;
+      this._resetLockState();
       this.onLockUpdate?.(null);
       return;
     }
@@ -2492,41 +2824,101 @@ export class GameEngine {
     const fwd = _v1.set(0, 0, -1).applyQuaternion(this.player.mesh.quaternion).normalize();
     let best = null;
     let bestScore = -1;
+    let heldCandidate = null;
 
     const consider = (entity) => {
       if (!entity || !entity.alive || entity.team === this.team || !entity.mesh) return;
       const toT = _v2.copy(entity.mesh.position).sub(this.player.mesh.position);
       const dist = toT.length();
-      if (dist > MISSILE_LOCK_RANGE * 1.45 || dist < 12) return;
+      if (dist > MISSILE_DETECT_RANGE || dist < 12) return;
       toT.normalize();
       const dot = toT.dot(fwd);
-      if (dot < MISSILE_LOCK_ANGLE) return;
 
-      const score = dot - (dist / (MISSILE_LOCK_RANGE * 3));
+      const isCurrent = entity.id === this.lockTargetId;
+      const coneLimit = isCurrent ? MISSILE_HOLD_ANGLE : MISSILE_LOCK_ANGLE;
+      if (dot < coneLimit) return;
+
+      const inRange = dist <= MISSILE_LOCK_RANGE;
+      const score = dot - (dist / (MISSILE_DETECT_RANGE * 2.4)) + (isCurrent ? 0.14 : 0) + (inRange ? 0.1 : 0);
+
+      const candidate = {
+        id: entity.id,
+        mesh: entity.mesh,
+        entity,
+        dist: Math.round(dist),
+        dot,
+        inRange,
+        isRemote: Boolean(entity.isRemote)
+      };
+
+      if (isCurrent) heldCandidate = candidate;
       if (score > bestScore) {
         bestScore = score;
-        best = {
-          id: entity.id,
-          mesh: entity.mesh,
-          entity,
-          dist: Math.round(dist),
-          locked: dist <= MISSILE_LOCK_RANGE,
-          isRemote: Boolean(entity.isRemote)
-        };
+        best = candidate;
       }
     };
 
     for (const ai of this.aiEntities) consider(ai);
     for (const rp of this.remotePlayers.values()) consider(rp);
 
-    this.lockedTarget = best;
     if (!best) {
-      this.prevLockedId = null;
+      // Grace period so momentary flicks outside ±48° don't wipe lock immediately
+      if (this.lockTargetId && this.lockGraceTimer > 0) {
+        this.lockGraceTimer = Math.max(0, this.lockGraceTimer - dt);
+        this.lockProgress = Math.max(0, this.lockProgress - dt * 0.65);
+        this.lockedTarget = null;
+        this.onLockUpdate?.(null);
+        return;
+      }
+      this._resetLockState();
       this.onLockUpdate?.(null);
       return;
     }
 
-    if (best.locked && best.id !== this.prevLockedId) {
+    // Prefer keeping the tracked target cleanly inside the wider hold cone
+    if (heldCandidate && heldCandidate.inRange && best.id !== heldCandidate.id && bestScore < (heldCandidate.dot - (heldCandidate.dist / (MISSILE_DETECT_RANGE * 2.4)) + 0.24)) {
+      best = heldCandidate;
+    }
+
+    if (best.id !== this.lockTargetId) {
+      this.lockTargetId = best.id;
+      this.lockProgress = 0;
+      this.prevLockedId = null;
+    }
+
+    if (best.inRange) {
+      this.lockGraceTimer = MISSILE_LOCK_GRACE;
+      // Faster lock when target is centered and closer
+      const centerFactor = THREE.MathUtils.clamp((best.dot - MISSILE_LOCK_ANGLE) / (1 - MISSILE_LOCK_ANGLE), 0, 1);
+      const distFactor = 1 - THREE.MathUtils.clamp(best.dist / MISSILE_LOCK_RANGE, 0, 1);
+      const lockDuration = THREE.MathUtils.lerp(
+        MISSILE_LOCK_TIME_EDGE,
+        MISSILE_LOCK_TIME_CENTER,
+        Math.min(1, centerFactor * 0.72 + distFactor * 0.38)
+      );
+      this.lockProgress = Math.min(1, this.lockProgress + dt / Math.max(0.14, lockDuration));
+    } else {
+      this.lockProgress = Math.max(0, this.lockProgress - dt * 1.4);
+      this.lockGraceTimer = 0;
+      this.prevLockedId = null;
+    }
+
+    const isLocked = best.inRange && this.lockProgress >= 1;
+    const isLocking = best.inRange && !isLocked;
+
+    this.lockedTarget = {
+      id: best.id,
+      mesh: best.mesh,
+      entity: best.entity,
+      dist: best.dist,
+      inRange: best.inRange,
+      locking: isLocking,
+      locked: isLocked,
+      progress: this.lockProgress,
+      isRemote: best.isRemote
+    };
+
+    if (isLocked && best.id !== this.prevLockedId) {
       this.prevLockedId = best.id;
       this.audio?.playLock?.();
     }
@@ -2538,7 +2930,15 @@ export class GameEngine {
     }
     const sx = (_v3.x * 0.5 + 0.5) * window.innerWidth;
     const sy = (-_v3.y * 0.5 + 0.5) * window.innerHeight;
-    this.onLockUpdate?.({ sx, sy, dist: best.dist, locked: best.locked });
+    this.onLockUpdate?.({
+      sx,
+      sy,
+      dist: best.dist,
+      inRange: best.inRange,
+      locking: isLocking,
+      locked: isLocked,
+      progress: this.lockProgress
+    });
   }
 
   _updateCamera(dt) {
@@ -2784,10 +3184,8 @@ export class GameEngine {
       const rawDist = mesh.position.distanceTo(pPos);
       if (rawDist < 10) return;
 
-      // Round distance to 10m at long range so digits don't jitter
       const dispDist = rawDist > 250 ? `${Math.round(rawDist / 10) * 10}m` : `${Math.round(rawDist)}m`;
 
-      // View-space position determines true left/right/up/down even when behind the camera
       _v2.copy(mesh.position).applyMatrix4(invCam);
       const inFront = _v2.z < -0.5;
       _v3.copy(mesh.position).project(this.camera);
@@ -2795,7 +3193,6 @@ export class GameEngine {
       const onScreen = inFront && _v3.x >= -0.92 && _v3.x <= 0.92 && _v3.y >= -0.90 && _v3.y <= 0.90;
 
       if (onScreen && rawDist <= 1950) {
-        // Show crisp GPU-composited nametag right above the plane
         seenMarkers.add(id);
         const tag = this._getOrCreateMarker(id);
         if (tag.lastCls !== roleCls) {
@@ -2811,7 +3208,6 @@ export class GameEngine {
           tag.distEl.textContent = dispDist;
         }
 
-        // Offset slightly above plane scaled gently by distance
         _v1.copy(mesh.position);
         _v1.y += Math.min(20, 3.6 + rawDist * 0.014);
         _v1.project(this.camera);
@@ -2827,7 +3223,6 @@ export class GameEngine {
         tag.el.style.opacity = alpha.toFixed(2);
         tag.el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
       } else if (rawDist <= 2800) {
-        // Off-screen or behind camera: clamp directional chevron arrow along screen edge
         seenArrows.add(id);
         const arrow = this._getOrCreateArrow(id);
         const isBehind = !inFront;
@@ -2848,7 +3243,7 @@ export class GameEngine {
         const mag = Math.hypot(dx, dy);
         if (mag < 0.001) {
           dx = 0;
-          dy = 1; // Dead behind -> point straight down
+          dy = 1;
         } else {
           dx /= mag;
           dy /= mag;
@@ -2862,7 +3257,6 @@ export class GameEngine {
         const deg = (Math.atan2(dy, dx) * 180) / Math.PI;
         const scale = roleCls === 'enemy' && isBehind ? 1.12 : 1.0;
 
-        // Place upright distance label slightly inward toward screen center
         const labelOffX = -dx * 28;
         const labelOffY = -dy * 20;
 
@@ -2889,7 +3283,6 @@ export class GameEngine {
       updateEntity(rp.id, rp.mesh, rp.name, rp.team === this.team ? 'ally' : 'enemy');
     }
 
-    // Hide pooled markers/arrows that switched states or left
     for (const [id, entry] of this.markerPool) {
       if (!seenMarkers.has(id) && entry.visible) {
         entry.visible = false;
