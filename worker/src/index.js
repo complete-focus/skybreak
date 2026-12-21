@@ -440,20 +440,15 @@ export class GameRoom {
       q: [0, team === 'red' ? 1 : 0, 0, team === 'red' ? 0 : 1]
     };
 
-    this.players.set(id, player);
-    if (!this.hostId || !this.players.has(this.hostId)) {
-      this.hostId = id;
-    }
-
-    // Reconcile online AI backfill and elect authoritative AI host
+    // Reconcile online AI backfill (public mode only) and elect authoritative AI host
     const isDogfightSecondHuman =
       this.kind === 'online' &&
       this.mode === 'dogfight' &&
       this.players.size === 2 &&
-      (this.dogfightWithAi || this.phase === 'results');
+      (this.phase === 'waiting' || this.dogfightWithAi || this.phase === 'results');
 
     if (this.kind === 'online') {
-      this.dogfightWithAi = this.mode === 'dogfight' && this.players.size === 1;
+      this.dogfightWithAi = false;
       this.reconcileBackfillBots(false);
     }
     this.electAiHost();
@@ -472,7 +467,7 @@ export class GameRoom {
       phase: this.phase,
       hostId: this.hostId,
       aiHostId: this.aiHostId,
-      waitingForHuman: this.dogfightWithAi,
+      waitingForHuman: this.isWaitingForHuman(),
       partyConfig: this.partyConfig,
       scores: this.scores,
       roundEndsAt: this.roundEndsAt,
@@ -487,6 +482,8 @@ export class GameRoom {
         type: 'join',
         player: this.serializePlayer(player),
         map: this.getActiveMap(),
+        phase: this.phase,
+        waitingForHuman: this.isWaitingForHuman(),
         hostId: this.hostId,
         aiHostId: this.aiHostId,
         bots: this.serializeBots(),
@@ -500,6 +497,11 @@ export class GameRoom {
     } else {
       if (startedFromResults) {
         this.broadcastPlayOnUpdate(player.id);
+      }
+      if (this.kind === 'online' && this.mode !== 'dogfight') {
+        this.broadcastAiSync();
+      }
+    }
       }
       if (this.kind === 'online') {
         this.broadcastAiSync();
