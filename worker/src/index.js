@@ -359,9 +359,14 @@ export class GameRoom {
       } else {
         this.mode = incomingMode;
         this.map = pickRandomMap();
-        this.phase = 'playing';
-        this.roundEndsAt = Date.now() + ROUND_MS_DEFAULT;
-        this.scheduleRoundTimer();
+        if (this.mode === 'dogfight') {
+          this.phase = 'waiting';
+          this.roundEndsAt = 0;
+        } else {
+          this.phase = 'playing';
+          this.roundEndsAt = Date.now() + ROUND_MS_DEFAULT;
+          this.scheduleRoundTimer();
+        }
       }
     }
 
