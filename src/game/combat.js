@@ -41,7 +41,8 @@ export class CombatSystem {
     mesh.quaternion.copy(quaternion);
     const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(quaternion).normalize();
     this.scene.add(mesh);
-    this.missiles.push({ mesh, dir, speed: 460, life: 6.5, ownerId, team, target, smokeTimer: 0 });
+    // Slightly reduced speed/fuel so evasive turns can beat the missile without letting players just fly straight away
+    this.missiles.push({ mesh, dir, speed: 430, life: 5.4, age: 0, ownerId, team, target, smokeTimer: 0 });
     if (ownerId === 'player') this.audio.playMissile();
   }
 
@@ -97,13 +98,26 @@ export class CombatSystem {
       }
     }
 
-    // Homing missiles with smoke trails
+    // Homing missiles with balanced seeker cone & smoke trails
     for (let i = this.missiles.length - 1; i >= 0; i--) {
       const m = this.missiles[i];
+      m.age = (m.age || 0) + dt;
       if (m.target && m.target.alive) {
-        const desired = new THREE.Vector3().subVectors(m.target.mesh.position, m.mesh.position).normalize();
-        m.dir.lerp(desired, Math.min(1, dt * 4.8)).normalize();
-        m.mesh.lookAt(m.mesh.position.clone().add(m.dir));
+        const toTarget = new THREE.Vector3().subVectors(m.target.mesh.position, m.mesh.position);
+        const dist = toTarget.length();
+        if (dist > 0.001) {
+          const desired = toTarget.divideScalar(dist);
+          const alignment = m.dir.dot(desired);
+
+          // After arming (0.4s), a sharp break turn beyond ~71 deg off-nose shakes the seeker off
+          if (m.age > 0.4 && alignment < 0.32) {
+            m.target = null;
+          } else {
+            const turnRate = m.age < 0.4 ? 1.8 : 2.95;
+            m.dir.lerp(desired, Math.min(1, dt * turnRate)).normalize();
+            m.mesh.lookAt(m.mesh.position.clone().add(m.dir));
+          }
+        }
       }
       m.mesh.position.addScaledVector(m.dir, m.speed * dt);
       m.life -= dt;
@@ -114,7 +128,7 @@ export class CombatSystem {
       }
       let hit = false;
       for (const t of targets) {
-        if (t.alive && t.team !== m.team && m.mesh.position.distanceTo(t.mesh.position) < 26) {
+        if (t.alive && t.team !== m.team && m.mesh.position.distanceTo(t.mesh.position) < 20) {
           this.spawnExplosion(m.mesh.position, 1.8);
           onHit(t, 95, m.ownerId);
           hit = true;
